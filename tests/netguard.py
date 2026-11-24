@@ -1,4 +1,4 @@
-"""Suite-wide network guard: any real socket connection or name lookup raises.
+"""Suite-wide network guard: any real socket connection, name lookup or UDP send raises.
 
 Installed when this module is first imported. `tests/fake_openrouter.py`
 imports it, and so does every test module that talks to the client, so the
@@ -47,6 +47,11 @@ def install():
     socket.socket.connect_ex = _make_guard("socket.socket.connect_ex")
     socket.create_connection = _make_guard("socket.create_connection")
     socket.getaddrinfo = _make_guard("socket.getaddrinfo")
+    socket.gethostbyname = _make_guard("socket.gethostbyname")
+    socket.gethostbyname_ex = _make_guard("socket.gethostbyname_ex")
+    socket.gethostbyaddr = _make_guard("socket.gethostbyaddr")
+    socket.getnameinfo = _make_guard("socket.getnameinfo")
+    socket.socket.sendto = _make_guard("socket.socket.sendto")
 
 
 def is_installed():
@@ -57,6 +62,11 @@ def is_installed():
             socket.socket.connect_ex,
             socket.create_connection,
             socket.getaddrinfo,
+            socket.gethostbyname,
+            socket.gethostbyname_ex,
+            socket.gethostbyaddr,
+            socket.getnameinfo,
+            socket.socket.sendto,
         )
     )
 

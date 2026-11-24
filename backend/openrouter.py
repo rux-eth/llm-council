@@ -21,12 +21,19 @@ path compiled into the ssl module (so `SSL_CERT_FILE` and `SSL_CERT_DIR` have
 no effect), speaks HTTPS only, never follows a redirect (urllib would forward
 the `Authorization` header to the new host), and talks only to openrouter.ai.
 
+Each call has one deadline (`timeout` seconds from its start, checked
+between body reads) and a response size cap (`MAX_RESPONSE_BYTES`). The TLS
+context refuses versions below TLS 1.2. In a batch, an unexpected exception
+inside one call becomes that call's `internal_error` failure; the other
+calls' results are returned unchanged.
+
 The API key never appears in a result, a failure reason, a log line or
 stderr: every string in a result is scrubbed of it before it is returned.
 Nothing is printed and nothing is logged.
 """
 
 import collections
+import collections.abc
 import concurrent.futures
 import dataclasses
 import http.client
@@ -36,6 +43,7 @@ import os
 import socket
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,10 +62,16 @@ METHOD_POST = "POST"
 METHOD_GET = "GET"
 MODEL_FIELD = "model"
 MESSAGES_FIELD = "messages"
-# Name of the output-cap field. Best guess (PR-004 research findings): the
-# only cap name every default model lists in `supported_parameters`; the API
-# reference marks it deprecated in favour of `max_completion_tokens`.
+# Name of the output-cap field. Best guess: it is the only cap name that every
+# model the council uses by default lists in `supported_parameters` on the
+# public model list; OpenRouter's API reference marks it deprecated in favour
+# of `max_completion_tokens`.
 CAP_FIELD = "max_tokens"
+# The only request fields `extra_body` may add. Everything else in the request
+# body is set by this module: `stream` would produce a body this client cannot
+# parse, and a second cap field such as `max_completion_tokens` could override
+# `max_output_tokens`.
+EXTRA_BODY_ALLOWED_FIELDS = frozenset({"response_format"})
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_PREFIX = "Bearer "
 CONTENT_TYPE_HEADER = "Content-Type"
@@ -72,6 +86,23 @@ RETRY_AFTER_HEADER = "retry-after"
 FINISH_REASON_ERROR = "error"
 # Longest excerpt of a response body kept in a failure (characters).
 BODY_EXCERPT_CHARS = 500
+# Bytes decoded per excerpt character: a UTF-8 character is at most 4 bytes.
+EXCERPT_BYTES_PER_CHAR = 4
+# Largest response body the client reads, in bytes; a longer body is a
+# `response_too_large` failure. Basis (judgment): the largest response the
+# client expects is the public model list, 910,197 bytes in November 2026;
+# a chat response is bounded by the output cap. 16 MiB is about 18 times the
+# model list.
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Bytes asked for per read of a response body; the deadline is checked
+# between reads.
+READ_CHUNK_BYTES = 64 * 1024
+
+# -- TLS -------------------------------------------------------------------
+# Lowest TLS version accepted. A protocol floor, not a setting: TLS 1.0 and
+# 1.1 are deprecated (RFC 8996), and some Python builds still allow them by
+# default.
+TLS_MINIMUM_VERSION = ssl.TLSVersion.TLSv1_2
 # What the API key is replaced with wherever it would appear in a result.
 REDACTION = "[redacted]"
 
@@ -90,6 +121,8 @@ KIND_ERROR_IN_BODY = "error_in_body"
 KIND_ERROR_ON_CHOICE = "error_on_choice"
 KIND_ERROR_FINISH_REASON = "error_finish_reason"
 KIND_EMPTY_CONTENT = "empty_content"
+KIND_RESPONSE_TOO_LARGE = "response_too_large"
+KIND_INTERNAL_ERROR = "internal_error"
 
 
 # -- Results ---------------------------------------------------------------
@@ -151,7 +184,37 @@ TransportResponse = collections.namedtuple("TransportResponse", ["status", "head
 
 
 class TrustStoreError(Exception):
-    """The compiled-in CA file is missing or unusable; no request is sent."""
+    """The compiled-in CA file is missing or unusable, or the TLS floor
+    cannot be set; no request is sent."""
+
+
+class ResponseTooLargeError(Exception):
+    """A response body is longer than MAX_RESPONSE_BYTES; reading stopped."""
+
+
+def _pin_tls_floor(context):
+    """Refuse TLS versions below TLS_MINIMUM_VERSION, or raise TrustStoreError.
+
+    Uses `minimum_version` where the ssl module can set it, and otherwise the
+    `OP_NO_TLSv1` and `OP_NO_TLSv1_1` options. If neither takes effect, no
+    context is returned.
+    """
+    try:
+        context.minimum_version = TLS_MINIMUM_VERSION
+        if context.minimum_version == TLS_MINIMUM_VERSION:
+            return
+    except (AttributeError, ValueError, ssl.SSLError):
+        pass
+    try:
+        context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1
+        if context.options & ssl.OP_NO_TLSv1 and context.options & ssl.OP_NO_TLSv1_1:
+            return
+    except (AttributeError, ValueError, ssl.SSLError):
+        pass
+    raise TrustStoreError(
+        "The TLS context could not be limited to TLS 1.2 or newer, so no HTTPS "
+        "request was sent."
+    )
 
 
 def build_tls_context():
@@ -170,6 +233,7 @@ def build_tls_context():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = True
+    _pin_tls_floor(context)
     try:
         context.load_verify_locations(cafile=cafile)
     except (ssl.SSLError, OSError) as exc:
@@ -208,10 +272,24 @@ def _lower_headers(headers):
 
 
 class UrllibTransport(object):
-    """The real transport over the hardened opener (built on first use)."""
+    """The real transport over the hardened opener (built on first use).
 
-    def __init__(self, opener=None):
+    Each call has one deadline, `timeout` seconds after `send` starts,
+    measured with `clock`. The body is read in pieces of at most
+    READ_CHUNK_BYTES, the deadline is checked before each read, and a body
+    longer than MAX_RESPONSE_BYTES is refused. `timeout` is also the socket
+    timeout, so one read blocks for at most `timeout` seconds. Worst case once
+    the body is being read: the call ends about two times `timeout` after it
+    started (the last check passes just before the deadline, then one read
+    blocks for up to `timeout`). Connecting, the TLS handshake and the status
+    line and headers are bounded per socket operation by `timeout`; the
+    deadline is not checked during them, but time spent there counts against
+    it before the first body read.
+    """
+
+    def __init__(self, opener=None, clock=time.monotonic):
         self._opener = opener
+        self._clock = clock
         self._lock = threading.Lock()
 
     def _get_opener(self):
@@ -221,19 +299,45 @@ class UrllibTransport(object):
             return self._opener
 
     def send(self, method, url, headers, body, timeout):
+        started = self._clock()
         opener = self._get_opener()
         request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
         try:
             response = opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             try:
-                return TransportResponse(exc.code, _lower_headers(exc.headers), exc.read())
+                return TransportResponse(
+                    exc.code, _lower_headers(exc.headers), self._read_body(exc, started, timeout)
+                )
             finally:
                 exc.close()
         try:
-            return TransportResponse(response.status, _lower_headers(response.headers), response.read())
+            return TransportResponse(
+                response.status, _lower_headers(response.headers),
+                self._read_body(response, started, timeout),
+            )
         finally:
             response.close()
+
+    def _read_body(self, stream, started, timeout):
+        # read1 returns after at most one socket read; read(n) would wait for n bytes.
+        read = getattr(stream, "read1", None) or stream.read
+        chunks = []
+        size = 0
+        while True:
+            if self._clock() - started > timeout:
+                raise TimeoutError(
+                    "the response was still arriving %s seconds after the call started" % (timeout,)
+                )
+            chunk = read(min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - size))
+            if not chunk:
+                return b"".join(chunks)
+            size += len(chunk)
+            if size > MAX_RESPONSE_BYTES:
+                raise ResponseTooLargeError(
+                    "the response body is longer than %d bytes" % MAX_RESPONSE_BYTES
+                )
+            chunks.append(chunk)
 
 
 # -- Request plumbing ------------------------------------------------------
@@ -263,11 +367,17 @@ def _send(transport, method, url, headers, body, timeout):
         return transport.send(method, url, headers, body, timeout), None
     except TrustStoreError as exc:
         return None, Failure(KIND_TRUST_STORE, str(exc))
-    except socket.timeout as exc:
+    except ResponseTooLargeError as exc:
+        return None, Failure(
+            KIND_RESPONSE_TOO_LARGE,
+            "OpenRouter's response was too large, so the client stopped reading it (%s)."
+            % _describe(exc),
+        )
+    except (socket.timeout, TimeoutError) as exc:
         return None, _timeout_failure(timeout, exc)
     except urllib.error.URLError as exc:
         reason = exc.reason
-        if isinstance(reason, socket.timeout):
+        if isinstance(reason, (socket.timeout, TimeoutError)):
             return None, _timeout_failure(timeout, reason)
         if isinstance(reason, ssl.SSLError):
             return None, _tls_failure(reason)
@@ -287,7 +397,7 @@ def _send(transport, method, url, headers, body, timeout):
 def _timeout_failure(timeout, exc):
     return Failure(
         KIND_TIMEOUT,
-        "The request to OpenRouter timed out (no data for %s seconds; %s). It was not retried."
+        "The request to OpenRouter timed out (limit %s seconds; %s). It was not retried."
         % (timeout, _describe(exc)),
     )
 
@@ -302,8 +412,20 @@ def _tls_failure(exc):
 # -- Response parsing ------------------------------------------------------
 
 
-def _excerpt(body):
-    return body[: BODY_EXCERPT_CHARS * 4].decode(BODY_ENCODING, "replace")[:BODY_EXCERPT_CHARS]
+def _excerpt(body, secret):
+    """The first BODY_EXCERPT_CHARS characters of a body, with the key redacted.
+
+    The key is redacted before the cut, so no part of it can remain at the
+    edge. The bytes decoded are extended by the key's length, so a key that
+    starts inside the excerpt is decoded whole before it is redacted.
+    """
+    window = BODY_EXCERPT_CHARS * EXCERPT_BYTES_PER_CHAR
+    if secret:
+        window += len(secret.encode(BODY_ENCODING))
+    text = body[:window].decode(BODY_ENCODING, "replace")
+    if secret:
+        text = text.replace(secret, REDACTION)
+    return text[:BODY_EXCERPT_CHARS]
 
 
 def _parse_json(body):
@@ -330,7 +452,7 @@ def _error_fields(error):
     return code, message, metadata
 
 
-def _status_failure(response, data):
+def _status_failure(response, data, secret):
     status = response.status
     retry_after = response.headers.get(RETRY_AFTER_HEADER)
     if status in REDIRECT_STATUSES:
@@ -353,7 +475,7 @@ def _status_failure(response, data):
     return Failure(
         KIND_HTTP_STATUS,
         "OpenRouter returned HTTP %d with a body that is not an OpenRouter error object." % status,
-        http_status=status, retry_after=retry_after, body_excerpt=_excerpt(response.body),
+        http_status=status, retry_after=retry_after, body_excerpt=_excerpt(response.body, secret),
     )
 
 
@@ -367,11 +489,11 @@ def _body_error_failure(kind, where, error):
     )
 
 
-def _malformed_json(response):
+def _malformed_json(response, secret):
     return Failure(
         KIND_MALFORMED_JSON,
         "OpenRouter answered HTTP 200 with a body that is not valid JSON.",
-        body_excerpt=_excerpt(response.body),
+        body_excerpt=_excerpt(response.body, secret),
     )
 
 
@@ -391,7 +513,7 @@ def _cost_from(usage):
     return value
 
 
-def _chat_from_response(model, response):
+def _chat_from_response(model, response, secret):
     parsed_ok, data = _parse_json(response.body)
     obj = data if isinstance(data, dict) else {}
     usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
@@ -421,19 +543,19 @@ def _chat_from_response(model, response):
         )
 
     if response.status != HTTP_OK:
-        return result(_status_failure(response, data if parsed_ok else None))
+        return result(_status_failure(response, data if parsed_ok else None, secret))
     if not parsed_ok:
-        return result(_malformed_json(response))
+        return result(_malformed_json(response, secret))
     if not isinstance(data, dict):
         return result(_malformed("OpenRouter answered HTTP 200 with JSON that is not an object."))
     if obj.get("error") is not None:
         return result(_body_error_failure(KIND_ERROR_IN_BODY, "in the response body", obj["error"]))
     if not isinstance(choices, list) or not choices:
         return result(Failure(KIND_MISSING_CHOICES, "OpenRouter answered HTTP 200 without any choices."))
+    if choice is not None and choice.get("error") is not None:
+        return result(_body_error_failure(KIND_ERROR_ON_CHOICE, "on the choice", choice["error"]))
     if choice is None or message is None:
         return result(_malformed("OpenRouter's first choice has no message object."))
-    if choice.get("error") is not None:
-        return result(_body_error_failure(KIND_ERROR_ON_CHOICE, "on the choice", choice["error"]))
     if finish_reason == FINISH_REASON_ERROR:
         return result(Failure(
             KIND_ERROR_FINISH_REASON,
@@ -456,9 +578,9 @@ def _models_from_response(response):
 
     parsed_ok, data = _parse_json(response.body)
     if response.status != HTTP_OK:
-        return failed(_status_failure(response, data if parsed_ok else None))
+        return failed(_status_failure(response, data if parsed_ok else None, None))
     if not parsed_ok:
-        return failed(_malformed_json(response))
+        return failed(_malformed_json(response, None))
     if not isinstance(data, dict):
         return failed(_malformed("The model list is JSON but not an object."))
     if data.get("error") is not None:
@@ -506,6 +628,8 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body):
     # Messages here never include the key itself.
     if not isinstance(api_key, str) or not api_key:
         raise ValueError("api_key must be a non-empty string")
+    if not api_key.isascii():
+        raise ValueError("api_key must contain only ASCII characters")
     if any(ch.isspace() or not ch.isprintable() for ch in api_key):
         raise ValueError("api_key must not contain whitespace or control characters")
     _check_timeout(timeout)
@@ -515,9 +639,14 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body):
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be positive")
     if extra_body is not None:
-        clash = sorted({MODEL_FIELD, MESSAGES_FIELD, CAP_FIELD} & set(extra_body))
-        if clash:
-            raise ValueError("extra_body may not set %s" % ", ".join(clash))
+        if not isinstance(extra_body, collections.abc.Mapping):
+            raise ValueError("extra_body must be a mapping of field names to values")
+        refused = sorted(str(name) for name in extra_body if name not in EXTRA_BODY_ALLOWED_FIELDS)
+        if refused:
+            raise ValueError(
+                "extra_body may only set %s; it may not set %s"
+                % (", ".join(sorted(EXTRA_BODY_ALLOWED_FIELDS)), ", ".join(refused))
+            )
 
 
 # -- Public functions ------------------------------------------------------
@@ -536,8 +665,9 @@ def chat_completion(
     """One chat completion for one model. Never raises for a failed call.
 
     `max_output_tokens=None` sends no cap; an int is sent as `max_tokens`.
-    `extra_body` is the only way to add request fields (for example
-    `response_format`); it may not override `model`, `messages` or the cap.
+    `extra_body` is the only way to add request fields: a mapping whose names
+    must all be in EXTRA_BODY_ALLOWED_FIELDS (only `response_format`).
+    The key must be ASCII.
     Invalid arguments raise ValueError before any request is sent.
     """
     _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
@@ -559,8 +689,31 @@ def chat_completion(
             cost=None, reasoning_details=None, failure=failure,
         )
     else:
-        result = _chat_from_response(model, response)
+        result = _chat_from_response(model, response, api_key)
     return _scrub(result, api_key)
+
+
+def _isolated_call(pair, api_key, timeout, max_output_tokens, transport, extra_body):
+    """One call of a batch: an unexpected exception becomes this call's failure."""
+    try:
+        return chat_completion(
+            pair.model, pair.messages, api_key=api_key, timeout=timeout,
+            max_output_tokens=max_output_tokens, transport=transport, extra_body=extra_body,
+        )
+    except Exception as exc:
+        failure = Failure(
+            KIND_INTERNAL_ERROR,
+            "The client hit an unexpected error during this call (%s). Whether the "
+            "request reached OpenRouter is unknown; the other calls were not affected."
+            % _describe(exc),
+        )
+        return _scrub(
+            ChatResult(
+                model=pair.model, ok=False, content=None, finish_reason=None, usage=None,
+                cost=None, reasoning_details=None, failure=failure,
+            ),
+            api_key,
+        )
 
 
 ChatCall = collections.namedtuple("ChatCall", ["model", "messages"])
@@ -581,7 +734,8 @@ def chat_completions_batch(
     `calls` is an ordered sequence of `ChatCall(model, messages)` (or
     `(model, messages)` pairs); each call carries its own messages, and the
     same model id may appear more than once. Returns one ChatResult per call,
-    in the order given, failures included.
+    in the order given, failures included. An unexpected exception inside
+    one call becomes that call's `internal_error` failure.
     """
     pairs = []
     for item in calls:
@@ -595,8 +749,7 @@ def chat_completions_batch(
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(pairs)) as pool:
         futures = [
             pool.submit(
-                chat_completion, pair.model, pair.messages, api_key=api_key, timeout=timeout,
-                max_output_tokens=max_output_tokens, transport=transport, extra_body=extra_body,
+                _isolated_call, pair, api_key, timeout, max_output_tokens, transport, extra_body,
             )
             for pair in pairs
         ]

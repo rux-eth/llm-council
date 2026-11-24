@@ -8,6 +8,8 @@ import hashlib
 import os
 import unittest
 
+import netguard  # noqa: F401  (blocks network access when this file runs alone)
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Paths removed from the original repository.

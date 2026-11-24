@@ -23,10 +23,12 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
 import urllib.response
+import warnings
 from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +52,7 @@ MODEL_A = "example-lab/alpha-1"
 MODEL_B = "example-lab/beta-2"
 MODEL_C = "sample-ai/gamma-mini"
 
-# Shape from research/d5-d11/usage-accounting.md lines 59-79.
+# Shape of the usage block in OpenRouter's usage-accounting documentation.
 USAGE = {
     "completion_tokens": 2,
     "completion_tokens_details": {"reasoning_tokens": 0},
@@ -62,7 +64,7 @@ USAGE = {
 }
 
 # A billed empty answer: the cap was spent on reasoning
-# (research/d5-d11/errors-and-debugging.md lines 503-515).
+# (the case OpenRouter's error documentation describes for reasoning models).
 BILLED_EMPTY_USAGE = {
     "prompt_tokens": 50,
     "completion_tokens": 800,
@@ -733,7 +735,8 @@ def _stub_response(url, status, body=b"", headers=None, reason="Stub"):
     message = email.message.Message()
     for name, value in (headers or {}).items():
         message[name] = value
-    response = urllib.response.addinfourl(io.BytesIO(body), message, url, status)
+    fp = body if hasattr(body, "read") else io.BytesIO(body)
+    response = urllib.response.addinfourl(fp, message, url, status)
     response.msg = reason
     return response
 
@@ -906,12 +909,295 @@ class TransportHardeningTest(unittest.TestCase):
         self.assertEqual(result.failure.kind, "trust_store_unavailable")
 
 
+# -- Excerpt redaction, extra_body, batch isolation, choice errors, ---------
+# -- deadline and size cap, TLS floor, timeout kinds, key checks ------------
+
+
+class ExcerptTest(unittest.TestCase):
+    def test_excerpt_is_exactly_the_bound(self):
+        result, _ = single(fo.raw_reply(503, b"x" * 5000))
+        self.assertEqual(result.failure.body_excerpt, "x" * 500)
+
+    def test_key_straddling_the_character_cut_leaves_no_fragment(self):
+        # The key starts at character 480 and runs past the cut at 500.
+        body = b"x" * 480 + KEY.encode("ascii") + b"y" * 100
+        for status, kind in ((502, "http_status"), (200, "malformed_json")):
+            with self.subTest(status=status):
+                result, _ = single(fo.raw_reply(status, body))
+                self.assertEqual(result.failure.kind, kind)
+                self.assertEqual(
+                    result.failure.body_excerpt, "x" * 480 + "[redacted]" + "y" * 10
+                )
+
+    def test_key_straddling_the_byte_cut_leaves_no_fragment(self):
+        # 498 four-byte characters fill bytes 0-1991, so the key starts at
+        # byte 1992 (character 498) and runs past byte 2000.
+        emoji = "\U0001F600"
+        body = (emoji * 498).encode("utf-8") + KEY.encode("ascii") + b"tail"
+        result, _ = single(fo.raw_reply(502, body))
+        self.assertEqual(result.failure.body_excerpt, emoji * 498 + "[r")
+
+
+class ExtraBodyTest(unittest.TestCase):
+    def fake(self):
+        return (fo.FakeOpenRouter()
+                .script_chat(MODEL_A, fo.chat_reply("ok"))
+                .script_chat("other/model", fo.chat_reply("ok")))
+
+    def test_extra_body_must_be_a_mapping(self):
+        for bad in ([("model", "other/model")], (("response_format", {}),), "response_format"):
+            with self.subTest(extra_body=repr(bad)):
+                fake = self.fake()
+                with self.assertRaises(ValueError):
+                    call(fake, extra_body=bad)
+                self.assertEqual(fake.count(), 0)
+
+    def test_names_outside_the_allow_list_are_refused_by_name(self):
+        for name in ("model", "messages", "max_tokens", "max_completion_tokens",
+                     "stream", "models", "provider"):
+            with self.subTest(field=name):
+                fake = self.fake()
+                with self.assertRaises(ValueError) as caught:
+                    call(fake, extra_body={name: True})
+                self.assertIn(name, str(caught.exception))
+                self.assertEqual(fake.count(), 0)
+
+    def test_allow_list_holds_exactly_response_format(self):
+        self.assertEqual(set(openrouter.EXTRA_BODY_ALLOWED_FIELDS), {"response_format"})
+
+    def test_response_format_is_sent(self):
+        fmt = {"type": "json_schema", "json_schema": {"name": "verdict", "schema": {"type": "object"}}}
+        _, fake = single(fo.chat_reply("ok"), cap=64, extra_body={"response_format": fmt})
+        self.assertEqual(
+            fake.requests[0].json,
+            {"model": MODEL_A, "messages": MESSAGES, "max_tokens": 64, "response_format": fmt},
+        )
+
+
+class BatchIsolationTest(unittest.TestCase):
+    def test_unexpected_exception_in_one_call_is_that_calls_failure(self):
+        fake = fo.FakeOpenRouter()
+        fake.script_chat(MODEL_A, fo.chat_reply("from A", usage=USAGE))
+        fake.script_chat(MODEL_B, fo.Raise(RuntimeError("transport bug near " + KEY)))
+        fake.script_chat(MODEL_C, fo.chat_reply("from C"))
+        results = openrouter.chat_completions_batch(
+            [(MODEL_A, MESSAGES), (MODEL_B, MESSAGES), (MODEL_C, MESSAGES)],
+            api_key=KEY, timeout=TIMEOUT, max_output_tokens=None, transport=fake,
+        )
+        self.assertEqual([r.model for r in results], [MODEL_A, MODEL_B, MODEL_C])
+        self.assertEqual([r.ok for r in results], [True, False, True])
+        self.assertEqual(results[0].content, "from A")
+        self.assertEqual(results[0].cost, 0.95)
+        self.assertEqual(results[2].content, "from C")
+        failure = results[1].failure
+        self.assertEqual(failure.kind, "internal_error")
+        self.assertIn("RuntimeError", failure.message)
+        self.assertIn("transport bug near", failure.message)
+        self.assertIsNone(results[1].content)
+        self.assertIsNone(results[1].cost)
+        self.assertNotIn(KEY, json.dumps([r.as_dict() for r in results]))
+        self.assertEqual(fake.count("chat"), 3)
+
+
+class ChoiceErrorTest(unittest.TestCase):
+    def test_choice_error_without_message_is_reported_as_that_error(self):
+        body = {
+            "id": "gen-fake-0002",
+            "choices": [{"index": 0, "finish_reason": "error",
+                         "error": {"code": 502, "message": "Upstream provider failed"}}],
+            "usage": BILLED_EMPTY_USAGE,
+        }
+        result, _ = single(fo.json_reply(body))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "error_on_choice")
+        self.assertEqual(result.failure.error_code, 502)
+        self.assertEqual(result.failure.error_message, "Upstream provider failed")
+        self.assertIn("Upstream provider failed", result.failure.message)
+        self.assertEqual(result.cost, 0.0123)
+
+
+class FakeClock(object):
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class TricklingBody(object):
+    """A body that gives one byte per read and moves the clock on by `step`."""
+
+    def __init__(self, clock, step, total):
+        self.clock, self.step, self.total = clock, step, total
+        self.reads = 0
+
+    def read1(self, size=-1):
+        if self.reads >= self.total:
+            return b""
+        self.reads += 1
+        self.clock.now += self.step
+        return b"x"
+
+    read = read1
+
+    def close(self):
+        pass
+
+
+class BoundedReadTest(unittest.TestCase):
+    CAP = 16 * 1024 * 1024  # written out by hand
+
+    def test_clock_is_injectable_and_defaults_to_monotonic(self):
+        params = inspect.signature(openrouter.UrllibTransport).parameters
+        self.assertIs(params["clock"].default, time.monotonic)
+
+    def test_trickling_body_stops_at_the_deadline(self):
+        clock = FakeClock()
+        trickle = TricklingBody(clock, step=0.3, total=10)
+        stub = StubbedOpener([(200, trickle, {})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener, clock=clock), timeout=0.5)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "timeout")
+        # Checks at 0.0 and 0.3 pass; the check at 0.6 is past 0.5.
+        self.assertEqual(trickle.reads, 2)
+        self.assertEqual(len(stub.requests), 1)
+
+    def test_size_cap_value(self):
+        self.assertEqual(openrouter.MAX_RESPONSE_BYTES, self.CAP)
+
+    def test_body_exactly_at_the_cap_succeeds(self):
+        head = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        body = head + b" " * (self.CAP - len(head))
+        self.assertEqual(len(body), self.CAP)
+        stub = StubbedOpener([(200, body, {})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.content, "Four.")
+
+    def test_body_one_byte_over_the_cap_is_refused(self):
+        head = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        body = head + b" " * (self.CAP + 1 - len(head))
+        self.assertEqual(len(body), self.CAP + 1)
+        for status in (200, 502):
+            with self.subTest(status=status):
+                stub = StubbedOpener([(status, body, {})])
+                result = call(openrouter.UrllibTransport(opener=stub.opener))
+                self.assertFalse(result.ok)
+                self.assertEqual(result.failure.kind, "response_too_large")
+                self.assertIsNone(result.content)
+        stub = StubbedOpener([(200, body, {})])
+        listed = openrouter.list_models(
+            timeout=TIMEOUT, transport=openrouter.UrllibTransport(opener=stub.opener)
+        )
+        self.assertFalse(listed.ok)
+        self.assertEqual(listed.failure.kind, "response_too_large")
+
+
+def _refuses_tls_below_1_2(context):
+    pinned = context.minimum_version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3)
+    flagged = bool(context.options & ssl.OP_NO_TLSv1) and bool(context.options & ssl.OP_NO_TLSv1_1)
+    return pinned or flagged
+
+
+def _refuse_to_set(context, value):
+    raise ValueError("this build cannot set the value")
+
+
+class TlsFloorTest(unittest.TestCase):
+    def test_floor_constant(self):
+        self.assertEqual(openrouter.TLS_MINIMUM_VERSION, ssl.TLSVersion.TLSv1_2)
+
+    def test_context_refuses_tls_1_0_and_1_1(self):
+        self.assertTrue(_refuses_tls_below_1_2(openrouter.build_tls_context()))
+        opener = openrouter.build_opener()
+        self.assertTrue(_refuses_tls_below_1_2(_https_handler(opener)._context))
+
+    def test_options_are_used_when_minimum_version_cannot_be_set(self):
+        stuck = property(lambda context: ssl.TLSVersion.TLSv1, _refuse_to_set)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with mock.patch.object(ssl.SSLContext, "minimum_version", stuck):
+                context = openrouter.build_tls_context()
+                options = context.options
+        self.assertTrue(options & ssl.OP_NO_TLSv1)
+        self.assertTrue(options & ssl.OP_NO_TLSv1_1)
+
+    def test_fails_closed_when_no_floor_can_be_set(self):
+        stuck = property(lambda context: ssl.TLSVersion.TLSv1, _refuse_to_set)
+        ignored = property(lambda context: 0, lambda context, value: None)
+        before = len(netguard.attempts)
+        with mock.patch.object(ssl.SSLContext, "minimum_version", stuck), \
+                mock.patch.object(ssl.SSLContext, "options", ignored):
+            with self.assertRaises(openrouter.TrustStoreError):
+                openrouter.build_tls_context()
+            result = call(openrouter.UrllibTransport())
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "trust_store_unavailable")
+        self.assertEqual(len(netguard.attempts), before)
+
+
+class TimeoutKindTest(unittest.TestCase):
+    def test_socket_timeout_and_builtin_timeout_error_are_both_timeouts(self):
+        for exc in (socket.timeout("timed out"), TimeoutError(60, "Operation timed out")):
+            for raised in (exc, urllib.error.URLError(exc)):
+                with self.subTest(raised=repr(raised)):
+                    result, _ = single(fo.Raise(raised))
+                    self.assertEqual(result.failure.kind, "timeout")
+
+
+class KeyCheckTest(unittest.TestCase):
+    def test_non_ascii_key_is_refused_without_echoing_it(self):
+        for bad_key in ("test-key-€-not-real", "test-key-café-not-real"):
+            with self.subTest(key=ascii(bad_key)):
+                fake = fo.FakeOpenRouter().script_chat(MODEL_A, fo.chat_reply("ok"))
+                with self.assertRaises(ValueError) as caught:
+                    call(fake, api_key=bad_key)
+                self.assertNotIn(bad_key, str(caught.exception))
+                self.assertEqual(fake.count(), 0)
+
+
+class CostEdgeTest(unittest.TestCase):
+    def test_nan_and_infinite_costs_are_unknown(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(cost=repr(bad)):
+                usage = {"prompt_tokens": 5, "completion_tokens": 1, "cost": bad}
+                result, _ = single(fo.chat_reply("ok", usage=usage))
+                self.assertTrue(result.ok)
+                self.assertIsNone(result.cost)
+
+
+class NetworkGuardLookupTest(unittest.TestCase):
+    def test_lookups_and_udp_sends_are_guarded(self):
+        names = ("gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo")
+        unguarded = [n for n in names if not getattr(getattr(socket, n), "netguard", False)]
+        if not getattr(socket.socket.sendto, "netguard", False):
+            unguarded.append("socket.sendto")
+        # Checked before any call, so a missing guard cannot reach the network.
+        self.assertEqual(unguarded, [])
+        self.assertTrue(netguard.is_installed())
+        for func, args in (
+            (socket.gethostbyname, ("openrouter.ai",)),
+            (socket.gethostbyname_ex, ("openrouter.ai",)),
+            (socket.gethostbyaddr, ("192.0.2.1",)),
+            (socket.getnameinfo, (("192.0.2.1", 443), 0)),
+        ):
+            with self.subTest(func=func):
+                with self.assertRaises(netguard.NetworkBlocked):
+                    func(*args)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            with self.assertRaises(netguard.NetworkBlocked):
+                sock.sendto(b"x", ("192.0.2.1", 9))
+        finally:
+            sock.close()
+
+
 class ModuleBoundaryTest(unittest.TestCase):
     SOURCE = os.path.join(REPO_ROOT, "backend", "openrouter.py")
     # Standard-library modules the client may import, written out by hand.
     ALLOWED_IMPORTS = {
         "collections", "concurrent", "dataclasses", "http", "json", "math",
-        "os", "socket", "ssl", "threading", "typing", "urllib",
+        "os", "socket", "ssl", "threading", "time", "typing", "urllib",
     }
 
     def tree(self):
