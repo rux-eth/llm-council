@@ -11,7 +11,9 @@ Standard library only. Runs on Python 3.9 and later.
 """
 
 import ast
+import collections.abc
 import contextlib
+import dataclasses
 import email.message
 import inspect
 import io
@@ -87,7 +89,17 @@ def single(reply, model=MODEL_A, **overrides):
     return call(fake, model=model, **overrides), fake
 
 
+def _allow_blocked_attempts(test):
+    """For tests of the guard itself: the attempts they make on purpose are not kept."""
+    blocked = netguard.expect_blocked()
+    blocked.__enter__()
+    test.addCleanup(blocked.__exit__, None, None, None)
+
+
 class NetworkGuardTest(unittest.TestCase):
+    def setUp(self):
+        _allow_blocked_attempts(self)
+
     def test_guard_is_installed(self):
         self.assertTrue(netguard.is_installed())
 
@@ -973,6 +985,112 @@ class ExtraBodyTest(unittest.TestCase):
             {"model": MODEL_A, "messages": MESSAGES, "max_tokens": 64, "response_format": fmt},
         )
 
+    def test_a_field_hidden_from_iteration_is_still_refused(self):
+        class HidingDict(dict):
+            def __iter__(self):
+                return iter([name for name in dict.keys(self) if name != "stream"])
+
+        hiding = HidingDict(response_format={"type": "json_object"}, stream=True)
+        fake = self.fake()
+        with self.assertRaises(ValueError) as caught:
+            call(fake, extra_body=hiding)
+        self.assertIn("stream", str(caught.exception))
+        self.assertEqual(fake.count(), 0)
+
+    def test_a_mapping_that_changes_after_the_check_cannot_add_a_field(self):
+        fmt = {"type": "json_object"}
+
+        class ShiftingMapping(collections.abc.Mapping):
+            """Shows only response_format on its first iteration, then stream as well."""
+
+            def __init__(self):
+                self.iterations = 0
+
+            def _names(self):
+                return ["response_format"] if self.iterations <= 1 else ["response_format", "stream"]
+
+            def __iter__(self):
+                self.iterations += 1
+                return iter(self._names())
+
+            def __len__(self):
+                return len(self._names())
+
+            def __getitem__(self, name):
+                return {"response_format": fmt, "stream": True}[name]
+
+        fake = self.fake()
+        result = call(fake, extra_body=ShiftingMapping())
+        self.assertTrue(result.ok)
+        self.assertEqual(
+            fake.requests[0].json,
+            {"model": MODEL_A, "messages": MESSAGES, "response_format": fmt},
+        )
+
+    def test_field_names_must_be_plain_strings(self):
+        class Disguised(str):
+            """A str subclass that claims to equal every name."""
+
+            def __eq__(self, other):
+                return True
+
+            def __hash__(self):
+                return hash("response_format")
+
+        for bad in ({1: {"type": "json_object"}}, {Disguised("stream"): True}):
+            with self.subTest(extra_body=repr(bad)):
+                fake = self.fake()
+                with self.assertRaises(ValueError):
+                    call(fake, extra_body=bad)
+                self.assertEqual(fake.count(), 0)
+
+    def test_unencodable_response_format_is_refused_before_sending(self):
+        unencodable = {"response_format": {"type": object()}}
+        fake = self.fake()
+        with self.assertRaises(ValueError):
+            call(fake, extra_body=unencodable)
+        self.assertEqual(fake.count(), 0)
+        fake = self.fake()
+        with self.assertRaises(ValueError):
+            openrouter.chat_completions_batch(
+                [(MODEL_A, MESSAGES), ("other/model", MESSAGES)],
+                api_key=KEY, timeout=TIMEOUT, max_output_tokens=None, transport=fake,
+                extra_body=unencodable,
+            )
+        self.assertEqual(fake.count(), 0)
+
+
+class RequestEncodingTest(unittest.TestCase):
+    def test_unencodable_message_is_refused_before_sending(self):
+        fake = fo.FakeOpenRouter().script_chat(MODEL_A, fo.chat_reply("ok"))
+        with self.assertRaises(ValueError):
+            openrouter.chat_completion(
+                MODEL_A, [{"role": "user", "content": object()}],
+                api_key=KEY, timeout=TIMEOUT, max_output_tokens=None, transport=fake,
+            )
+        self.assertEqual(fake.count(), 0)
+
+    def test_deeply_nested_messages_never_raise_recursion_error(self):
+        deep = "x"
+        for _ in range(100000):
+            deep = [deep]
+        messages = [{"role": "user", "content": deep}]
+        try:
+            json.dumps(messages)
+            encodable = True
+        except RecursionError:
+            encodable = False
+        fake = fo.FakeOpenRouter().script_chat(MODEL_A, fo.chat_reply("ok"))
+        kwargs = dict(api_key=KEY, timeout=TIMEOUT, max_output_tokens=None, transport=fake)
+        if encodable:
+            result = openrouter.chat_completion(MODEL_A, messages, **kwargs)
+            self.assertTrue(result.ok)
+            self.assertEqual(fake.count(), 1)
+        else:
+            with self.assertRaises(ValueError):
+                openrouter.chat_completion(MODEL_A, messages, **kwargs)
+            self.assertEqual(fake.count(), 0)
+
 
 class BatchIsolationTest(unittest.TestCase):
     def test_unexpected_exception_in_one_call_is_that_calls_failure(self):
@@ -1044,6 +1162,24 @@ class TricklingBody(object):
         pass
 
 
+class CountingBody(object):
+    """A body that counts read1 calls and refuses read(), which would wait for n bytes."""
+
+    def __init__(self, data):
+        self._data = io.BytesIO(data)
+        self.reads = 0
+
+    def read1(self, size=-1):
+        self.reads += 1
+        return self._data.read1(size)
+
+    def read(self, size=-1):
+        raise AssertionError("read() was called; the body must be read with read1")
+
+    def close(self):
+        pass
+
+
 class BoundedReadTest(unittest.TestCase):
     CAP = 16 * 1024 * 1024  # written out by hand
 
@@ -1091,6 +1227,70 @@ class BoundedReadTest(unittest.TestCase):
         )
         self.assertFalse(listed.ok)
         self.assertEqual(listed.failure.kind, "response_too_large")
+
+    def test_deadline_counts_from_the_start_of_the_call(self):
+        clock = FakeClock()
+        body = CountingBody(json.dumps(fo.chat_body("Four.")).encode("utf-8"))
+        stub = StubbedOpener([(200, body, {})])
+        open_reply = stub._open
+
+        def slow_open(request):
+            clock.now += 0.6  # time spent before the body, e.g. waiting for headers
+            return open_reply(request)
+
+        _https_handler(stub.opener).https_open = slow_open
+        result = call(openrouter.UrllibTransport(opener=stub.opener, clock=clock), timeout=0.5)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "timeout")
+        self.assertEqual(body.reads, 0)
+        self.assertEqual(len(stub.requests), 1)
+
+    def test_body_is_read_with_read1(self):
+        body = CountingBody(json.dumps(fo.chat_body("Four.")).encode("utf-8"))
+        stub = StubbedOpener([(200, body, {})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.content, "Four.")
+        self.assertGreaterEqual(body.reads, 1)
+
+    def test_content_length_over_the_cap_is_refused_before_reading(self):
+        body = CountingBody(json.dumps(fo.chat_body("Four.")).encode("utf-8"))
+        stub = StubbedOpener([(200, body, {"Content-Length": str(self.CAP + 1)})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "response_too_large")
+        self.assertEqual(body.reads, 0)
+
+    def test_body_shorter_than_its_content_length_is_an_incomplete_read(self):
+        body = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        stub = StubbedOpener([(200, body, {"Content-Length": str(len(body) + 10)})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "network")
+        self.assertIn("IncompleteRead", result.failure.message)
+        self.assertIsNone(result.content)
+
+    def test_body_equal_to_its_content_length_succeeds(self):
+        body = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        stub = StubbedOpener([(200, body, {"Content-Length": str(len(body))})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.content, "Four.")
+
+    def test_body_without_content_length_is_not_held_to_one(self):
+        body = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        stub = StubbedOpener([(200, body, {})])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.content, "Four.")
+
+    def test_content_encoded_body_is_not_held_to_its_length(self):
+        body = json.dumps(fo.chat_body("Four.")).encode("utf-8")
+        headers = {"Content-Length": str(len(body) + 10), "Content-Encoding": "gzip"}
+        stub = StubbedOpener([(200, body, headers)])
+        result = call(openrouter.UrllibTransport(opener=stub.opener))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.content, "Four.")
 
 
 def _refuses_tls_below_1_2(context):
@@ -1167,6 +1367,9 @@ class CostEdgeTest(unittest.TestCase):
 
 
 class NetworkGuardLookupTest(unittest.TestCase):
+    def setUp(self):
+        _allow_blocked_attempts(self)
+
     def test_lookups_and_udp_sends_are_guarded(self):
         names = ("gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo")
         unguarded = [n for n in names if not getattr(getattr(socket, n), "netguard", False)]
@@ -1234,7 +1437,7 @@ class ModuleBoundaryTest(unittest.TestCase):
             "assert not bad, bad\n"
         )
         completed = subprocess.run(
-            [sys.executable, "-S", "-E", "-s", "-c", code],
+            [sys.executable, "-B", "-S", "-E", "-s", "-c", code],
             cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", "replace"))
@@ -1244,6 +1447,121 @@ class ModuleBoundaryTest(unittest.TestCase):
         import test_strip
 
         self.assertNotIn("backend/openrouter.py", test_strip.KEPT_FILES_UNCHANGED_FROM_UPSTREAM)
+
+
+def _nested_text(depth, inner):
+    return "[" * depth + inner + "]" * depth
+
+
+def _parses(text):
+    """Whether this interpreter's json module can parse `text` (its depth limit differs by version)."""
+    try:
+        json.loads(text)
+    except RecursionError:
+        return False
+    return True
+
+
+class DeepNestingTest(unittest.TestCase):
+    DEPTH = 100000
+    # Deep enough to break a recursive copy on every supported interpreter,
+    # shallow enough for the json module of Python 3.9 to parse.
+    MODERATE_DEPTH = 800
+
+    def _check_deep_reasoning(self, result, parsable, depth):
+        if parsable:
+            self.assertTrue(result.ok)
+            self.assertEqual(result.content, "Four.")
+            for tree in (result.reasoning_details, result.as_dict()["reasoning_details"]):
+                levels, node = 0, tree
+                while isinstance(node, list):
+                    levels += 1
+                    node = node[0]
+                self.assertEqual(levels, depth)
+                self.assertEqual(node, "[redacted]")
+        else:
+            self.assertFalse(result.ok)
+            self.assertEqual(result.failure.kind, "malformed_response")
+            self.assertIsNone(result.content)
+            self.assertIsNone(result.reasoning_details)
+
+    def test_deeply_nested_reasoning_details_never_raise(self):
+        for depth in (self.MODERATE_DEPTH, self.DEPTH):
+            with self.subTest(depth=depth):
+                text = (
+                    '{"id": "gen-fake-deep", "choices": [{"index": 0, "finish_reason": "stop", '
+                    '"message": {"role": "assistant", "content": "Four.", "reasoning_details": %s}}]}'
+                    % _nested_text(depth, json.dumps(KEY))
+                )
+                parsable = _parses(text)
+                body = text.encode("utf-8")
+                fake = fo.FakeOpenRouter().script_chat(MODEL_A, fo.raw_reply(200, body))
+                self._check_deep_reasoning(call(fake), parsable, depth)
+                fake = fo.FakeOpenRouter().script_chat(MODEL_A, fo.raw_reply(200, body))
+                results = openrouter.chat_completions_batch(
+                    [(MODEL_A, MESSAGES)], api_key=KEY, timeout=TIMEOUT,
+                    max_output_tokens=None, transport=fake,
+                )
+                self._check_deep_reasoning(results[0], parsable, depth)
+
+    def test_deeply_nested_body_is_a_malformed_response(self):
+        body = _nested_text(self.DEPTH, "").encode("utf-8")
+        result, _ = single(fo.raw_reply(200, body))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, "malformed_response")
+        fake = fo.FakeOpenRouter().script_model_list(fo.raw_reply(200, body))
+        listed = openrouter.list_models(timeout=TIMEOUT, transport=fake)
+        self.assertFalse(listed.ok)
+        self.assertEqual(listed.failure.kind, "malformed_response")
+
+    def test_key_in_a_moderately_nested_structure_is_redacted(self):
+        details = [{"type": "reasoning.text", "text": "uses " + KEY, KEY: KEY}]
+        expected = [{"type": "reasoning.text", "text": "uses [redacted]", "[redacted]": "[redacted]"}]
+        for _ in range(60):
+            details = [{"step": details, "note": KEY}]
+            expected = [{"step": expected, "note": "[redacted]"}]
+        result, _ = single(fo.chat_reply("Four.", reasoning_details=details))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.reasoning_details, expected)
+        self.assertNotIn(KEY, json.dumps(result.as_dict()))
+
+    def test_as_dict_matches_the_dataclasses_conversion(self):
+        details = [{"type": "reasoning.text", "text": "step", "nested": [{"a": [1, 2.5, None, True]}]}]
+        ok, _ = single(fo.chat_reply("Four.", usage=USAGE, reasoning_details=details))
+        failed, _ = single(fo.error_reply(429, "slow down", headers={"Retry-After": "7"}))
+        for result in (ok, failed):
+            self.assertEqual(result.as_dict(), dataclasses.asdict(result))
+        fake = fo.FakeOpenRouter().serve_model_list()
+        listed = openrouter.list_models(timeout=TIMEOUT, transport=fake)
+        self.assertEqual(listed.as_dict(), dataclasses.asdict(listed))
+
+
+class NetworkGuardCheckTest(unittest.TestCase):
+    def test_check_fails_when_an_attempt_was_recorded(self):
+        with netguard.expect_blocked():
+            with self.assertRaises(netguard.NetworkBlocked):
+                socket.create_connection(("192.0.2.1", 443), 1)
+            with self.assertRaises(AssertionError) as caught:
+                netguard.check_no_attempts()
+            self.assertIn("socket.create_connection", str(caught.exception))
+
+    def test_check_passes_when_no_attempt_was_recorded(self):
+        self.assertEqual(netguard.attempts, [])
+        self.assertIsNone(netguard.check_no_attempts())
+
+    def test_expected_attempts_are_not_kept(self):
+        before = list(netguard.attempts)
+        with netguard.expect_blocked():
+            with self.assertRaises(netguard.NetworkBlocked):
+                socket.getaddrinfo("openrouter.ai", 443)
+            self.assertEqual(len(netguard.attempts), len(before) + 1)
+        self.assertEqual(netguard.attempts, before)
+
+
+def tearDownModule():
+    # A blocked connection attempt that some code caught and turned into a
+    # result would otherwise leave every test green.
+    netguard.check_no_attempts()
 
 
 if __name__ == "__main__":

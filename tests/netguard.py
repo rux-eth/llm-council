@@ -12,6 +12,7 @@ connection for an ordinary network failure and turn it into a result.
 Standard library only. Runs on Python 3.9 and later.
 """
 
+import contextlib
 import socket
 import threading
 
@@ -20,7 +21,8 @@ class NetworkBlocked(AssertionError):
     """Raised when code under test tries to reach the network."""
 
 
-# Every blocked attempt, as (what, detail). Tests may assert this stays empty.
+# Every blocked attempt, as (what, detail). `check_no_attempts` fails when
+# this is not empty; each test module calls it from `tearDownModule`.
 attempts = []
 
 _lock = threading.Lock()
@@ -52,6 +54,33 @@ def install():
     socket.gethostbyaddr = _make_guard("socket.gethostbyaddr")
     socket.getnameinfo = _make_guard("socket.getnameinfo")
     socket.socket.sendto = _make_guard("socket.socket.sendto")
+
+
+def check_no_attempts():
+    """Raise AssertionError if any blocked attempt was recorded.
+
+    Called from each test module's `tearDownModule`, so a blocked attempt
+    that some code caught and turned into a result still fails the run.
+    """
+    with _lock:
+        recorded = list(attempts)
+    if recorded:
+        raise AssertionError(
+            "%d blocked network attempt(s) were recorded: %r" % (len(recorded), recorded)
+        )
+
+
+@contextlib.contextmanager
+def expect_blocked():
+    """For tests of the guard itself: attempts made inside the block are
+    expected, and are removed from `attempts` when the block ends."""
+    with _lock:
+        start = len(attempts)
+    try:
+        yield
+    finally:
+        with _lock:
+            del attempts[start:]
 
 
 def is_installed():

@@ -88,15 +88,20 @@ FINISH_REASON_ERROR = "error"
 BODY_EXCERPT_CHARS = 500
 # Bytes decoded per excerpt character: a UTF-8 character is at most 4 bytes.
 EXCERPT_BYTES_PER_CHAR = 4
-# Largest response body the client reads, in bytes; a longer body is a
-# `response_too_large` failure. Basis (judgment): the largest response the
-# client expects is the public model list, 910,197 bytes in November 2026;
-# a chat response is bounded by the output cap. 16 MiB is about 18 times the
-# model list.
+# Largest response body the client reads, in bytes. A longer body, or a
+# Content-Length above it, is a `response_too_large` failure. A fixed safety
+# bound the project owner consented to, not a setting. Basis: the public
+# model list response was 910,197 bytes when measured, and a 128,000-token
+# answer is about 3 MB.
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-# Bytes asked for per read of a response body; the deadline is checked
-# between reads.
+# Bytes asked for per body read call. A buffer size with no effect on
+# results; fixed with the project owner's consent.
 READ_CHUNK_BYTES = 64 * 1024
+# Response headers the body checks read (lower-cased, as stored).
+CONTENT_LENGTH_HEADER = "content-length"
+CONTENT_ENCODING_HEADER = "content-encoding"
+TRANSFER_ENCODING_HEADER = "transfer-encoding"
+IDENTITY_ENCODING = "identity"
 
 # -- TLS -------------------------------------------------------------------
 # Lowest TLS version accepted. A protocol floor, not a setting: TLS 1.0 and
@@ -163,7 +168,7 @@ class ChatResult:
         return self.cost is not None
 
     def as_dict(self):
-        return dataclasses.asdict(self)
+        return _rebuild(self, None, dataclass_as_dict=True)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,7 +180,7 @@ class ModelListResult:
     failure: Optional[Failure]
 
     def as_dict(self):
-        return dataclasses.asdict(self)
+        return _rebuild(self, None, dataclass_as_dict=True)
 
 
 # -- Transport -------------------------------------------------------------
@@ -271,20 +276,47 @@ def _lower_headers(headers):
     return {str(name).lower(): str(value) for name, value in headers.items()}
 
 
+def _declared_length(headers):
+    """The body length a response's Content-Length declares, or None.
+
+    None when there is no usable Content-Length, or when the response also
+    has a Transfer-Encoding, which overrides Content-Length in HTTP/1.1.
+    """
+    if TRANSFER_ENCODING_HEADER in headers:
+        return None
+    value = headers.get(CONTENT_LENGTH_HEADER)
+    if value is None:
+        return None
+    value = value.strip()
+    if not (value.isascii() and value.isdigit()):
+        return None
+    return int(value)
+
+
+def _content_encoded(headers):
+    encoding = headers.get(CONTENT_ENCODING_HEADER, "").strip().lower()
+    return encoding not in ("", IDENTITY_ENCODING)
+
+
 class UrllibTransport(object):
     """The real transport over the hardened opener (built on first use).
 
-    Each call has one deadline, `timeout` seconds after `send` starts,
-    measured with `clock`. The body is read in pieces of at most
-    READ_CHUNK_BYTES, the deadline is checked before each read, and a body
-    longer than MAX_RESPONSE_BYTES is refused. `timeout` is also the socket
-    timeout, so one read blocks for at most `timeout` seconds. Worst case once
-    the body is being read: the call ends about two times `timeout` after it
-    started (the last check passes just before the deadline, then one read
-    blocks for up to `timeout`). Connecting, the TLS handshake and the status
-    line and headers are bounded per socket operation by `timeout`; the
-    deadline is not checked during them, but time spent there counts against
-    it before the first body read.
+    Timing. Each call has one deadline, `timeout` seconds after `send`
+    starts, measured with `clock`. The deadline is checked before each body
+    read call; a body still arriving after it is a timeout. One read call
+    asks for at most READ_CHUNK_BYTES but can involve many socket reads (a
+    chunked body, for example), each bounded by `timeout` as the socket
+    timeout, so a single read call can last longer than `timeout`.
+    Connecting, the TLS handshake and the status line and headers are each
+    bounded per socket operation by `timeout`, with no bound on their total;
+    the deadline is not checked during them, but time spent there counts
+    against it. This module does not provide a hard wall-clock limit on a
+    call.
+
+    Size. A Content-Length above MAX_RESPONSE_BYTES is refused before the
+    body is read, and reading stops once a body passes MAX_RESPONSE_BYTES.
+    A body shorter than its Content-Length, when the response is not
+    content-encoded, is an incomplete read, not a response.
     """
 
     def __init__(self, opener=None, clock=time.monotonic):
@@ -306,21 +338,27 @@ class UrllibTransport(object):
             response = opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             try:
+                received = _lower_headers(exc.headers)
                 return TransportResponse(
-                    exc.code, _lower_headers(exc.headers), self._read_body(exc, started, timeout)
+                    exc.code, received, self._read_body(exc, received, started, timeout)
                 )
             finally:
                 exc.close()
         try:
+            received = _lower_headers(response.headers)
             return TransportResponse(
-                response.status, _lower_headers(response.headers),
-                self._read_body(response, started, timeout),
+                response.status, received, self._read_body(response, received, started, timeout)
             )
         finally:
             response.close()
 
-    def _read_body(self, stream, started, timeout):
-        # read1 returns after at most one socket read; read(n) would wait for n bytes.
+    def _read_body(self, stream, headers, started, timeout):
+        declared = _declared_length(headers)
+        if declared is not None and declared > MAX_RESPONSE_BYTES:
+            raise ResponseTooLargeError(
+                "the response declares %d bytes, more than %d" % (declared, MAX_RESPONSE_BYTES)
+            )
+        # read1 returns what is available; read(n) would wait for all n bytes.
         read = getattr(stream, "read1", None) or stream.read
         chunks = []
         size = 0
@@ -331,7 +369,10 @@ class UrllibTransport(object):
                 )
             chunk = read(min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - size))
             if not chunk:
-                return b"".join(chunks)
+                data = b"".join(chunks)
+                if declared is not None and size < declared and not _content_encoded(headers):
+                    raise http.client.IncompleteRead(data, declared - size)
+                return data
             size += len(chunk)
             if size > MAX_RESPONSE_BYTES:
                 raise ResponseTooLargeError(
@@ -428,11 +469,18 @@ def _excerpt(body, secret):
     return text[:BODY_EXCERPT_CHARS]
 
 
+# What _parse_json gives for JSON nested too deeply for the json module.
+_TOO_DEEP = object()
+
+
 def _parse_json(body):
-    """Returns (True, value) or (False, None)."""
+    """Returns (True, value); (False, None) for a body that is not valid JSON;
+    or (False, _TOO_DEEP) for JSON nested too deeply to parse."""
     try:
         return True, json.loads(body.decode(BODY_ENCODING))
-    except (ValueError, RecursionError):
+    except RecursionError:
+        return False, _TOO_DEEP
+    except ValueError:
         return False, None
 
 
@@ -545,6 +593,8 @@ def _chat_from_response(model, response, secret):
     if response.status != HTTP_OK:
         return result(_status_failure(response, data if parsed_ok else None, secret))
     if not parsed_ok:
+        if data is _TOO_DEEP:
+            return result(_malformed("OpenRouter answered HTTP 200 with JSON nested too deeply to read."))
         return result(_malformed_json(response, secret))
     if not isinstance(data, dict):
         return result(_malformed("OpenRouter answered HTTP 200 with JSON that is not an object."))
@@ -580,6 +630,8 @@ def _models_from_response(response):
     if response.status != HTTP_OK:
         return failed(_status_failure(response, data if parsed_ok else None, None))
     if not parsed_ok:
+        if data is _TOO_DEEP:
+            return failed(_malformed("The model list is JSON nested too deeply to read."))
         return failed(_malformed_json(response, None))
     if not isinstance(data, dict):
         return failed(_malformed("The model list is JSON but not an object."))
@@ -597,21 +649,67 @@ def _models_from_response(response):
 # -- Secret scrubbing ------------------------------------------------------
 
 
+def _parts(node):
+    """The values a container holds, in order, or None for a leaf."""
+    if isinstance(node, dict):
+        parts = []
+        for key, item in node.items():
+            parts.append(key)
+            parts.append(item)
+        return parts
+    if isinstance(node, (list, tuple)):
+        return list(node)
+    if dataclasses.is_dataclass(node) and not isinstance(node, type):
+        return [getattr(node, field.name) for field in dataclasses.fields(node)]
+    return None
+
+
+def _assemble(node, parts, dataclass_as_dict):
+    """A new container like `node`, holding `parts` (from _parts)."""
+    if isinstance(node, dict):
+        return dict(zip(parts[0::2], parts[1::2]))
+    if isinstance(node, list):
+        return parts
+    if isinstance(node, tuple):
+        return tuple(parts)
+    values = {field.name: part for field, part in zip(dataclasses.fields(node), parts)}
+    if dataclass_as_dict:
+        return values
+    return dataclasses.replace(node, **values)
+
+
+def _rebuild(value, secret, dataclass_as_dict):
+    """A copy of `value` with `secret` replaced in every string.
+
+    Dicts (keys included), lists and tuples are copied; a dataclass instance
+    is copied with `dataclasses.replace`, or becomes a dict of its fields when
+    `dataclass_as_dict` is true. Other values are kept. The walk uses an
+    explicit stack instead of recursion, so no nesting depth can make it
+    raise RecursionError.
+    """
+    done = []
+    stack = [(False, value, 0)]
+    while stack:
+        build, node, count = stack.pop()
+        if build:
+            parts = done[len(done) - count:]
+            del done[len(done) - count:]
+            done.append(_assemble(node, parts, dataclass_as_dict))
+            continue
+        if isinstance(node, str):
+            done.append(node.replace(secret, REDACTION) if secret else node)
+            continue
+        parts = _parts(node)
+        if parts is None:
+            done.append(node)
+            continue
+        stack.append((True, node, len(parts)))
+        stack.extend((False, part, 0) for part in reversed(parts))
+    return done[0]
+
+
 def _scrub(value, secret):
-    if isinstance(value, str):
-        return value.replace(secret, REDACTION)
-    if isinstance(value, dict):
-        return {_scrub(k, secret): _scrub(v, secret) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_scrub(v, secret) for v in value]
-    if isinstance(value, tuple):
-        return tuple(_scrub(v, secret) for v in value)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return dataclasses.replace(
-            value,
-            **{f.name: _scrub(getattr(value, f.name), secret) for f in dataclasses.fields(value)}
-        )
-    return value
+    return _rebuild(value, secret, dataclass_as_dict=False)
 
 
 # -- Argument checks -------------------------------------------------------
@@ -638,15 +736,29 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body):
             raise ValueError("max_output_tokens must be a whole number or None")
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be positive")
-    if extra_body is not None:
-        if not isinstance(extra_body, collections.abc.Mapping):
-            raise ValueError("extra_body must be a mapping of field names to values")
-        refused = sorted(str(name) for name in extra_body if name not in EXTRA_BODY_ALLOWED_FIELDS)
-        if refused:
-            raise ValueError(
-                "extra_body may only set %s; it may not set %s"
-                % (", ".join(sorted(EXTRA_BODY_ALLOWED_FIELDS)), ", ".join(refused))
-            )
+    if extra_body is None:
+        return None
+    if not isinstance(extra_body, collections.abc.Mapping):
+        raise ValueError("extra_body must be a mapping of field names to values")
+    # One copy, read once: the checks below and the request both use it, so a
+    # mapping that hides names from iteration or changes after this read
+    # cannot add a field.
+    fields = dict(extra_body)
+    if any(type(name) is not str for name in fields):
+        raise ValueError("extra_body field names must be plain strings")
+    refused = sorted(name for name in fields if name not in EXTRA_BODY_ALLOWED_FIELDS)
+    if refused:
+        raise ValueError(
+            "extra_body may only set %s; it may not set %s"
+            % (", ".join(sorted(EXTRA_BODY_ALLOWED_FIELDS)), ", ".join(refused))
+        )
+    try:
+        json.dumps(fields)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(
+            "extra_body values must be encodable as JSON (%s)" % type(exc).__name__
+        ) from None
+    return fields
 
 
 # -- Public functions ------------------------------------------------------
@@ -668,20 +780,26 @@ def chat_completion(
     `extra_body` is the only way to add request fields: a mapping whose names
     must all be in EXTRA_BODY_ALLOWED_FIELDS (only `response_format`).
     The key must be ASCII.
-    Invalid arguments raise ValueError before any request is sent.
+    Invalid arguments, including messages or fields that cannot be encoded
+    as JSON, raise ValueError before any request is sent.
     """
-    _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
+    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
     payload = {MODEL_FIELD: model, MESSAGES_FIELD: list(messages)}
     if max_output_tokens is not None:
         payload[CAP_FIELD] = max_output_tokens
-    if extra_body:
-        payload.update(extra_body)
+    if fields:
+        payload.update(fields)
     headers = {
         AUTHORIZATION_HEADER: BEARER_PREFIX + api_key,
         CONTENT_TYPE_HEADER: JSON_MEDIA_TYPE,
         ACCEPT_HEADER: JSON_MEDIA_TYPE,
     }
-    body = json.dumps(payload).encode(BODY_ENCODING)
+    try:
+        body = json.dumps(payload).encode(BODY_ENCODING)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(
+            "the request could not be encoded as JSON (%s)" % type(exc).__name__
+        ) from None
     response, failure = _send(transport, METHOD_POST, CHAT_COMPLETIONS_URL, headers, body, timeout)
     if failure is not None:
         result = ChatResult(
@@ -743,13 +861,13 @@ def chat_completions_batch(
         if not isinstance(model, str) or not model:
             raise ValueError("each call needs a non-empty model id")
         pairs.append(ChatCall(model, list(messages)))
-    _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
+    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
     if not pairs:
         return []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(pairs)) as pool:
         futures = [
             pool.submit(
-                _isolated_call, pair, api_key, timeout, max_output_tokens, transport, extra_body,
+                _isolated_call, pair, api_key, timeout, max_output_tokens, transport, fields,
             )
             for pair in pairs
         ]

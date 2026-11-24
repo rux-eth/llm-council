@@ -6,7 +6,12 @@ Standard library only. Runs on Python 3.9 and later.
 import ast
 import hashlib
 import os
+import sys
 import unittest
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if TESTS_DIR not in sys.path:
+    sys.path.insert(0, TESTS_DIR)
 
 import netguard  # noqa: F401  (blocks network access when this file runs alone)
 
@@ -91,6 +96,11 @@ class StripTest(unittest.TestCase):
                 with open(_path(relative), "rb") as handle:
                     data = handle.read()
                 self.assertEqual(_git_blob_hash(data), expected)
+
+
+def tearDownModule():
+    # Fails the run if any test recorded a blocked network attempt.
+    netguard.check_no_attempts()
 
 
 if __name__ == "__main__":
