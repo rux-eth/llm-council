@@ -1,0 +1,64 @@
+{
+  "name": "llm-council",
+  "version": "0.0.1",
+  "description": "Ask a council of language models through OpenRouter and get a short answer with a confidence level.",
+  "userConfig": {
+    "openrouter_api_key": {
+      "type": "string",
+      "title": "OpenRouter API key",
+      "description": "Your OpenRouter API key. It is stored in the secure credential store and only the tool server receives it.",
+      "sensitive": true,
+      "required": true
+    },
+    "council_models": {
+      "type": "string",
+      "title": "Council models",
+      "description": "OpenRouter model ids that answer and rank each other.",
+      "multiple": true,
+      "default": [
+        "openai/gpt-6.2-astra",
+        "google/gemini-4-argon",
+        "anthropic/claude-sonnet-5.5",
+        "x-ai/grok-4.7"
+      ]
+    },
+    "chairman_model": {
+      "type": "string",
+      "title": "Chairman model",
+      "description": "OpenRouter model id that writes the final answer.",
+      "default": "google/gemini-4-argon"
+    },
+    "per_run_limit_usd": {
+      "type": "number",
+      "title": "Spending limit per run (USD)",
+      "description": "A run stops before it would spend more than this many US dollars.",
+      "default": 2.00
+    },
+    "save_runs": {
+      "type": "boolean",
+      "title": "Save runs",
+      "description": "Keep a record of each run on this computer.",
+      "default": true
+    },
+    "runs_dir": {
+      "type": "string",
+      "title": "Runs folder",
+      "description": "Folder where saved runs are written.",
+      "default": "~/.llm-council/runs"
+    }
+  },
+  "mcpServers": {
+    "council": {
+      "command": "python3",
+      "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/backend/mcp_server.py"],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_OPENROUTER_API_KEY": "${user_config.openrouter_api_key}",
+        "CLAUDE_PLUGIN_OPTION_COUNCIL_MODELS": "${user_config.council_models}",
+        "CLAUDE_PLUGIN_OPTION_CHAIRMAN_MODEL": "${user_config.chairman_model}",
+        "CLAUDE_PLUGIN_OPTION_PER_RUN_LIMIT_USD": "${user_config.per_run_limit_usd}",
+        "CLAUDE_PLUGIN_OPTION_SAVE_RUNS": "${user_config.save_runs}",
+        "CLAUDE_PLUGIN_OPTION_RUNS_DIR": "${user_config.runs_dir}"
+      }
+    }
+  }
+}
