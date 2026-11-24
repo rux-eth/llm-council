@@ -15,7 +15,8 @@ Public shape:
     staleness_days  the limit in whole days, a non-negative int.
     now             the clock: a timezone-aware datetime. Its UTC calendar
                     date is "today".
-    runs_dir        the folder saved council runs live in. It need not exist.
+    runs_dir        the folder saved council runs live in: a non-empty
+                    absolute path. It need not exist.
 
 Every problem with the package raises PackageError, whose message is a full
 sentence that names the field and says what to do. A bad caller argument
@@ -34,11 +35,12 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import date as _date
 from datetime import datetime as _datetime
+from datetime import timedelta as _timedelta
 from datetime import timezone as _timezone
 from typing import Optional, Tuple
 
-# The key a saved council run carries with the value true. PR-011 writes it
-# by importing this constant.
+# A file is a saved council run when its top-level JSON object has this key,
+# with any value. The code that saves runs writes it by importing this constant.
 SAVED_RUN_MARKER_KEY = "llm_council_saved_run"
 
 LLM_GENERATED = "llm-generated"
@@ -54,6 +56,11 @@ SOURCE_KEYS = ("label", "date", "reference", "path", "content", "confirmed_by_us
 # date.fromisoformat accepts more forms on Python 3.11+ than on 3.9.
 DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 DATE_FORM = "YYYY-MM-DD"
+
+# The only allowance of its kind: a stated date or a confirmation date may be
+# up to this many days after the clock's UTC date, because the user's own
+# calendar date can be ahead of UTC. Anything later is rejected.
+FUTURE_DATE_ALLOWANCE_DAYS = 1
 
 DATE_BASIS_MODIFICATION_TIME = "modification-time"
 DATE_BASIS_STATED = "stated"
@@ -72,6 +79,8 @@ RENDER_FACTS_HEADING = "FACTS"
 RENDER_OPTIONS_HEADING = "OPTIONS (candidate answers, unattributed, in no particular order)"
 RENDER_SOURCES_HEADING = "SOURCES"
 RENDER_LIST_ITEM = "- {text}"
+# Second and later lines of one list item.
+RENDER_LIST_CONTINUATION = "  {text}"
 
 # D7, as refined with D9: how the council is told to weigh each label.
 # Wording from the design's "Context package" section.
@@ -245,6 +254,9 @@ def _check_caller_arguments(staleness_days, now, runs_dir):
         raise ValueError("now must be a timezone-aware datetime, not a naive one.")
     if not isinstance(runs_dir, (str, os.PathLike)):
         raise TypeError("runs_dir must be a path.")
+    runs_path = os.fspath(runs_dir)
+    if not runs_path or not os.path.isabs(runs_path):
+        raise ValueError("runs_dir must be a non-empty absolute path.")
 
 
 def _fail(field, message):
@@ -366,10 +378,17 @@ def _source(index, raw_source, today, runs_real):
     submitted_label = _label(raw_source, prefix)
     content = _content(raw_source, prefix)
     reference = _optional_string(raw_source, "reference", prefix + ".reference")
+    if reference is not None and "".join(reference.splitlines()) != reference:
+        _fail(
+            prefix + ".reference",
+            "The field '{}.reference' contains a line break. Write the reference on "
+            "one line: the title, author or address of the source.".format(prefix),
+        )
     confirmed = _optional_date(raw_source, "confirmed_by_user", prefix + ".confirmed_by_user")
     stated_date = _optional_date(raw_source, "date", prefix + ".date")
     path = raw_source.get("path")
 
+    latest = today + _timedelta(days=FUTURE_DATE_ALLOWANCE_DAYS)
     saved_run = False
     if path is not None:
         modified, saved_run = _file_facts(path, prefix + ".path", runs_real)
@@ -384,6 +403,32 @@ def _source(index, raw_source, today, runs_real):
             )
         source_date = _date.fromisoformat(stated_date)
         date_basis = DATE_BASIS_STATED
+        if source_date > latest:
+            _fail(
+                prefix + ".date",
+                "The field '{}.date' is {}, which is more than {} day(s) after today's "
+                "date {} (UTC). Correct the date; a source cannot come from the "
+                "future.".format(prefix, stated_date, FUTURE_DATE_ALLOWANCE_DAYS, today.isoformat()),
+            )
+
+    if confirmed is not None:
+        confirmed_date = _date.fromisoformat(confirmed)
+        if confirmed_date > latest:
+            _fail(
+                prefix + ".confirmed_by_user",
+                "The field '{}.confirmed_by_user' is {}, which is more than {} day(s) "
+                "after today's date {} (UTC). Set it to the date the user confirmed the "
+                "source.".format(prefix, confirmed, FUTURE_DATE_ALLOWANCE_DAYS, today.isoformat()),
+            )
+        if confirmed_date < source_date:
+            _fail(
+                prefix + ".confirmed_by_user",
+                "The field '{}.confirmed_by_user' is {}, which is earlier than the "
+                "source's own date {}. A confirmation must be on or after that date; "
+                "ask the user again and set it to today's date in the form {}.".format(
+                    prefix, confirmed, source_date.isoformat(), DATE_FORM
+                ),
+            )
 
     label, adjustment = _effective_label(index, prefix, submitted_label, reference, saved_run, path, runs_real)
     return (
@@ -468,6 +513,12 @@ def _file_facts(path, field, runs_real):
             "The field '{}' names {!r}, which cannot be read ({}). Correct the path "
             "or make the file readable.".format(field, path, error.strerror or error),
         )
+    except ValueError:
+        _fail(
+            field,
+            "The field '{}' contains a character that cannot appear in a file path "
+            "(a NUL byte). Correct the path.".format(field),
+        )
     if not stat.S_ISREG(info.st_mode):
         _fail(
             field,
@@ -483,13 +534,41 @@ def _file_facts(path, field, runs_real):
             "The field '{}' names {!r}, which cannot be read ({}). Correct the path "
             "or make the file readable.".format(field, path, error.strerror or error),
         )
-    modified = _datetime.fromtimestamp(info.st_mtime, _timezone.utc).date()
+    try:
+        modified = _datetime.fromtimestamp(info.st_mtime, _timezone.utc).date()
+    except (OverflowError, OSError, ValueError):
+        _fail(
+            field,
+            "The field '{}' names {!r}, whose modification time is outside the range "
+            "of dates that can be read. Leave the path out and give the source a "
+            "date instead.".format(field, path),
+        )
     saved_run = _inside(os.path.realpath(path), runs_real) or _has_marker(data)
     return modified, saved_run
 
 
 def _inside(path_real, folder_real):
-    return os.path.commonpath([path_real, folder_real]) == folder_real
+    """True when one of the parent folders of path_real is the runs folder.
+
+    Folders are compared as file-system objects, not as strings, so a different
+    letter case on a case-insensitive file system still matches, and a folder
+    that merely shares the name's prefix does not.
+    """
+    current = os.path.dirname(path_real)
+    while True:
+        if _same_folder(current, folder_real):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
+def _same_folder(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def _has_marker(data):
@@ -497,7 +576,7 @@ def _has_marker(data):
         parsed = json.loads(data.decode(SAVED_RUN_FILE_ENCODING))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return False
-    return isinstance(parsed, dict) and parsed.get(SAVED_RUN_MARKER_KEY) is True
+    return isinstance(parsed, dict) and SAVED_RUN_MARKER_KEY in parsed
 
 
 def _effective_label(index, prefix, submitted, reference, saved_run, path, runs_real):
@@ -550,7 +629,7 @@ def _refuse_stale(stale, staleness_days):
 
 
 def _render(package):
-    sections = [RENDER_QUESTION_HEADING + "\n" + package.question]
+    sections = [RENDER_QUESTION_HEADING + "\n" + "\n".join(_quoted_lines(package.question))]
     if package.facts:
         sections.append(_render_list(RENDER_FACTS_HEADING, package.facts))
     if package.options:
@@ -566,7 +645,21 @@ def _render(package):
 
 
 def _render_list(heading, items):
-    return heading + "\n" + "\n".join(RENDER_LIST_ITEM.format(text=item) for item in items)
+    lines = [heading]
+    for item in items:
+        quoted = _quoted_lines(item)
+        lines.append(RENDER_LIST_ITEM.format(text=quoted[0]))
+        lines.extend(RENDER_LIST_CONTINUATION.format(text=line) for line in quoted[1:])
+    return "\n".join(lines)
+
+
+def _quoted_lines(text):
+    """Text from the package, one quoted line per line it holds.
+
+    str.splitlines() splits on every line boundary Python knows, not only
+    a newline, so no part of the text can start a rendered line without the prefix.
+    """
+    return [QUOTE_LINE_PREFIX + line for line in (text.splitlines() or [""])]
 
 
 def _render_source(source):
@@ -580,7 +673,7 @@ def _render_source(source):
     if source.reference is not None and source.reference.strip():
         lines.append(RENDER_REFERENCE_LINE.format(reference=source.reference))
     lines.append(RENDER_CONTENT_LINE)
-    lines.extend(QUOTE_LINE_PREFIX + line for line in source.content.splitlines())
+    lines.extend(_quoted_lines(source.content))
     return "\n".join(lines)
 
 
