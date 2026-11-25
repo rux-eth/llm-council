@@ -203,6 +203,30 @@ class TestEstimate(unittest.TestCase):
         self.assertEqual({c.output_tokens for c in result.calls}, {4000})
         self.assertEqual(result.total, result.total_at_cap)
 
+    def test_forwarded_answers_are_counted_at_most_at_the_cap(self):
+        same_price = [{"id": model_id, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
+                      for model_id in ("lab-a/one", "lab-b/two")]
+        result = estimate(package_bytes=4000, council_models=("lab-a/one", "lab-b/two"),
+                          chairman_model="lab-a/one", checker_model="lab-a/one",
+                          checker_max_passes=1, models=same_price, max_output_tokens=1000,
+                          answer_tokens=1500, reasoning_multiplier=1)
+        # 4000 / 4 = 1000 package tokens. The assumed answer of 1500 tokens is
+        # above the 1000 cap, so each answer read by a later call counts 1000.
+        # answers a, b: 1000 each
+        # reviews a, b: 1000 + 1 x 1000 = 2000 each
+        # chairman: 1000 + 2 x 1000 answers + 2 x 1000 reviews = 5000
+        # checker pass: 1000
+        # second look: 1000 + 2 x 1000 = 3000
+        # Input: 1000 + 1000 + 2000 + 2000 + 5000 + 1000 + 3000 = 15000 x 0.000001 = 0.015
+        # Output: min(1500 x 1, 1000) = 1000 per call, 7 x 1000 = 7000 x 0.000002 = 0.014
+        # Total 0.015 + 0.014 = 0.029; every call is already at the cap, so the
+        # at-cap figure is the same.
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([c.prompt_tokens for c in result.calls],
+                         [1000, 1000, 2000, 2000, 5000, 1000, 3000])
+        self.assertEqual(result.total, Decimal("0.029"))
+        self.assertEqual(result.total_at_cap, Decimal("0.029"))
+
     def test_fractions_round_up_to_whole_tokens(self):
         # 10 bytes / 4 = 2.5 -> 3 tokens; 3 x 2.5 = 7.5 -> 8 output tokens.
         result = estimate(package_bytes=10, answer_tokens=3, reasoning_multiplier=2.5)
@@ -281,6 +305,21 @@ class TestEstimate(unittest.TestCase):
                 self.assertEqual(result.refusal.reason, costs.REASON_PRICE_UNAVAILABLE)
                 self.assertIn("lab-d/four", result.refusal.message)
                 self.assertIn("chairman_model", result.refusal.message)
+
+    def test_time_of_day_price_refuses_with_its_own_sentence(self):
+        listed = PRICED[:3] + PRICED[4:] + [{"id": "lab-d/four", "pricing": {
+            "prompt": "0.000004", "completion": "0.00001",
+            "overrides": [{"utc_start": "01:00", "utc_end": "07:00",
+                           "prompt": "0.000002", "completion": "0.000005"}]}}]
+        result = estimate(models=listed)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.refusal.reason, costs.REASON_PRICE_UNAVAILABLE)
+        message = result.refusal.message
+        for text in ("lab-d/four", "chairman_model", "time-of-day price",
+                     "cannot estimate", "Choose another model"):
+            self.assertIn(text, message)
+        self.assertNotIn("cannot be read", message)
+        self.assertNotIn("listed price", message)
 
     def test_bad_arguments_are_programming_errors(self):
         for name, value in (("package_bytes", -1), ("package_bytes", True),
@@ -404,6 +443,44 @@ class TestMonthlyLimit(LedgerCase):
         self.assertEqual(passed.month_spend.estimated_entries, 1)
         self.assertIn("estimate", passed.message)
 
+    def test_month_spend_message_says_how_many_entries_are_estimates(self):
+        self.append(0.1)
+        plain = costs.read_month_spend(self.ledger, NOW)
+        self.assertNotIn("estimate", plain.message)
+        self.append(None, estimated_cost=Decimal("0.3"))
+        self.append(None, estimated_cost=Decimal("0.2"))
+        spend = costs.read_month_spend(self.ledger, NOW)
+        # Three calls: 0.1 reported, 0.3 and 0.2 at their estimates; 0.6 in all.
+        self.assertEqual(spend.estimated_entries, 2)
+        self.assertEqual(spend.total, Decimal("0.6"))
+        self.assertIn("2 of these calls are counted at their estimates", spend.message)
+
+    def test_byok_entries_are_counted_for_the_month(self):
+        self.append(0.01, byok=True)
+        self.append(0.02, byok=False)
+        self.append(0.03, byok=True)
+        self.append(0.04)
+        self.append(0.05, byok=True, clock=clock_at(2026, 10, 31, 23, 0, 0))
+        spend = costs.read_month_spend(self.ledger, NOW)
+        # November: four calls, two of them BYOK (0.01 and 0.03); the October
+        # BYOK call is not in this month. Total 0.01 + 0.02 + 0.03 + 0.04 = 0.1.
+        self.assertEqual(spend.entries, 4)
+        self.assertEqual(spend.byok_entries, 2)
+        self.assertEqual(spend.total, Decimal("0.1"))
+
+    def test_refusal_by_a_limit_creates_no_ledger(self):
+        # The ledger's folder does not exist yet. 0.10625 is above a per-run
+        # limit of 0.1, and 0 + 0.10625 is above a monthly limit of 0.1.
+        folder = os.path.dirname(self.ledger)
+        for name, limits in (("monthly", {"monthly": "0.1"}), ("per run", {"per_run": "0.1"})):
+            with self.subTest(limit=name):
+                result = self.check(**limits)
+                self.assertFalse(result.ok)
+                self.assertFalse(os.path.exists(self.ledger))
+                self.assertFalse(os.path.exists(folder))
+        self.assertTrue(self.check().ok)
+        self.assertTrue(os.path.exists(self.ledger))
+
 
 class TestLedgerTrust(LedgerCase):
     def assert_unreadable(self, text, line=None):
@@ -443,8 +520,38 @@ class TestLedgerTrust(LedgerCase):
                           '"byok": false}\n' % ("0" * 5000))
         result = self.check()
         self.assertFalse(result.ok)
-        self.assertIn(result.refusal.reason,
-                      (costs.REASON_MONTHLY_LIMIT, costs.REASON_LEDGER_UNREADABLE))
+        self.assertEqual(result.refusal.reason, costs.REASON_MONTHLY_LIMIT)
+        # 10 to the 5000th, read exactly.
+        self.assertEqual(result.refusal.figures["month_spend"], Decimal("1" + "0" * 5000))
+
+    def test_whole_number_costs_are_read_as_exact_decimals(self):
+        # A free model's call is written as "cost": 0; a whole-dollar cost as "cost": 2.
+        self.append(0)
+        self.append(2)
+        self.append(0.25)
+        with open(self.ledger, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn('"cost": 0,', text)
+        self.assertIn('"cost": 2,', text)
+        spend = costs.read_month_spend(self.ledger, NOW)
+        # 0 + 2 + 0.25 = 2.25
+        self.assertTrue(spend.ok, spend.message)
+        self.assertEqual(spend.total, Decimal("2.25"))
+        self.assertEqual(spend.entries, 3)
+
+    def test_a_repeated_key_refuses_the_run(self):
+        good = '{"at": "2026-11-20T10:00:00Z", "cost": 0.01, "estimated": false, "byok": false}\n'
+        repeated = ('{"at": "2026-11-20T10:00:00Z", "cost": 5, "estimated": false, '
+                    '"byok": false, "cost": 0}\n')
+        result = self.assert_unreadable(good + repeated, line=2)
+        self.assertIn("more than once", result.refusal.message)
+
+    def test_extra_keys_are_accepted(self):
+        self.write_ledger('{"at": "2026-11-20T10:00:00Z", "cost": 0.01, "estimated": false, '
+                          '"byok": false, "note": "written by a later version"}\n')
+        spend = costs.read_month_spend(self.ledger, NOW)
+        self.assertTrue(spend.ok, spend.message)
+        self.assertEqual(spend.total, Decimal("0.01"))
 
     def test_blank_lines_are_skipped(self):
         self.write_ledger('\n{"at": "2026-11-20T10:00:00Z", "cost": 0.01, "estimated": false, '

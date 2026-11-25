@@ -27,7 +27,8 @@ the second look reads every answer, each counted at the assumed answer
 length (never above the cap). A price tier in `pricing.overrides` applies to
 a call whose prompt has at least its `min_prompt_tokens`. A price that is
 missing, not a number, negative, NaN or infinite refuses the run with a
-sentence naming the model. The estimate is not a bound: longer answers,
+sentence naming the model, and so does a time-of-day price (an override with
+`utc_start` and `utc_end`), which the estimate cannot price. The estimate is not a bound: longer answers,
 longer prompts and retried context passes cost more; cached input and unused
 passes cost less.
 
@@ -102,6 +103,9 @@ PROMPT_PRICE = "prompt"
 COMPLETION_PRICE = "completion"
 TIERS_FIELD = "overrides"
 TIER_THRESHOLD = "min_prompt_tokens"
+# A time-of-day price: an override that applies between two UTC times.
+TIME_OF_DAY_START = "utc_start"
+TIME_OF_DAY_END = "utc_end"
 USAGE_FIELD = "usage"
 BYOK_FIELD = "is_byok"
 
@@ -327,49 +331,66 @@ def _utc_now(clock):
 # -- Prices ----------------------------------------------------------------
 
 
+LISTED_PRICE_ADVICE = "Choose a model with a listed price"
+UNREADABLE_TIER = ("has a price tier in OpenRouter's public model list that cannot be read",
+                   LISTED_PRICE_ADVICE)
+TIME_OF_DAY_PRICE = ("has a time-of-day price in OpenRouter's public model list (a price that "
+                     "changes with the hour), which this version cannot estimate",
+                     "Choose another model")
+
+
+def _is_time_of_day(tier):
+    return (TIER_THRESHOLD not in tier and TIME_OF_DAY_START in tier
+            and TIME_OF_DAY_END in tier)
+
+
 def _tiers(pricing):
-    """[(min_prompt_tokens, prompt, completion)] or None when unreadable."""
+    """([(min_prompt_tokens, prompt, completion)], None), or (None, problem)
+    where problem is UNREADABLE_TIER or TIME_OF_DAY_PRICE."""
     raw = pricing.get(TIERS_FIELD)
     if raw is None:
-        return []
+        return [], None
     if not isinstance(raw, list):
-        return None
+        return None, UNREADABLE_TIER
+    if any(isinstance(tier, Mapping) and _is_time_of_day(tier) for tier in raw):
+        return None, TIME_OF_DAY_PRICE
     tiers = []
     for tier in raw:
         if not isinstance(tier, Mapping):
-            return None
+            return None, UNREADABLE_TIER
         threshold = tier.get(TIER_THRESHOLD)
         if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 0:
-            return None
+            return None, UNREADABLE_TIER
         prompt, completion = _money(tier.get(PROMPT_PRICE)), _money(tier.get(COMPLETION_PRICE))
         if prompt is None or completion is None:
-            return None
+            return None, UNREADABLE_TIER
         tiers.append((threshold, prompt, completion))
-    return tiers
+    return tiers, None
 
 
 def _prices(models, model_id):
-    """((prompt, completion), tiers) for `model_id`, or (None, problem)."""
+    """((prompt, completion), tiers) for `model_id`, or (None, (problem, advice))."""
+    listed = LISTED_PRICE_ADVICE
     entry = None
     for candidate in models:
         if isinstance(candidate, Mapping) and candidate.get("id") == model_id:
             entry = candidate
             break
     if entry is None:
-        return None, "is not in the model list the estimate was given"
+        return None, ("is not in the model list the estimate was given", listed)
     pricing = entry.get(PRICING_FIELD)
     if not isinstance(pricing, Mapping):
-        return None, "has no prices in OpenRouter's public model list"
+        return None, ("has no prices in OpenRouter's public model list", listed)
     prompt, completion = _money(pricing.get(PROMPT_PRICE)), _money(pricing.get(COMPLETION_PRICE))
     if prompt is None:
         return None, ("has no usable prompt price in OpenRouter's public model list (it is "
-                      "missing, not a number, or negative)")
+                      "missing, not a number, or negative)", listed)
     if completion is None:
         return None, ("has no usable completion price in OpenRouter's public model list (it "
-                      "is missing, not a number, or negative)")
-    tiers = _tiers(pricing)
+                      "is missing, not a number, or negative)", listed)
+    tiers, problem = _tiers(pricing)
     if tiers is None:
-        return None, "has a price tier in OpenRouter's public model list that cannot be read"
+        return None, problem
     return ((prompt, completion), tiers), None
 
 
@@ -383,10 +404,10 @@ def _price_for(prices, prompt_tokens):
     return chosen
 
 
-def _price_refusal(model, settings, problem):
+def _price_refusal(model, settings, problem, advice=LISTED_PRICE_ADVICE):
     message = ("The model id %s (in %s) %s, so the run's cost cannot be estimated and the "
-               "run was not started. Choose a model with a listed price %s."
-               % (model, " and ".join(settings), problem, FIX_HINT))
+               "run was not started. %s %s."
+               % (model, " and ".join(settings), problem, advice, FIX_HINT))
     return Refusal(REASON_PRICE_UNAVAILABLE, message, {"model": model})
 
 
@@ -478,7 +499,7 @@ def estimate_run(*, package_bytes, council_models, chairman_model, checker_model
         if model not in prices:
             found, problem = _prices(models, model)
             if found is None:
-                return refused(_price_refusal(model, settings[model], problem))
+                return refused(_price_refusal(model, settings[model], *problem))
             prices[model] = found
 
     calls = []
@@ -526,17 +547,35 @@ def _reject_constant(name):
     raise ValueError("%s is not a cost" % name)
 
 
+class _RepeatedKey(ValueError):
+    pass
+
+
+def _unique_keys(pairs):
+    """A JSON object as a dict, refusing a key written more than once (JSON
+    would otherwise keep the last value without a word)."""
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise _RepeatedKey(key)
+        data[key] = value
+    return data
+
+
 def _entry(raw):
-    """(at, cost, estimated, byok) from one line, or a problem phrase."""
+    """(at, cost, estimated, byok) from one line, or a problem phrase.
+    Keys other than the four are accepted and ignored."""
     try:
         text = raw.decode(LEDGER_ENCODING)
     except UnicodeDecodeError:
         return None, "is not UTF-8 text"
     try:
         data = json.loads(text, parse_float=decimal.Decimal, parse_int=decimal.Decimal,
-                          parse_constant=_reject_constant)
+                          parse_constant=_reject_constant, object_pairs_hook=_unique_keys)
     except RecursionError:
         return None, "is nested too deeply to read"
+    except _RepeatedKey:
+        return None, "is not a valid ledger entry (it has a key written more than once)"
     except ValueError:
         return None, "is not a valid ledger entry (not JSON)"
     if not isinstance(data, dict):
@@ -597,6 +636,12 @@ def read_month_spend(ledger_path, clock):
         byok_entries += byok
     message = ("The spend ledger records %s over %d paid calls in the UTC month %s."
                % (_usd(total), entries, month))
+    if estimated_entries == 1:
+        message += (" 1 of these calls is counted at its estimate because its cost was not "
+                    "reported.")
+    elif estimated_entries:
+        message += (" %d of these calls are counted at their estimates because their cost was "
+                    "not reported." % estimated_entries)
     return MonthSpend(ok=True, month=month, total=total, entries=entries,
                       estimated_entries=estimated_entries, byok_entries=byok_entries,
                       refusal=None, message=message)
@@ -703,8 +748,9 @@ def append_call(ledger_path, call_record, estimated_cost, clock):
 
 def check_limits(estimate, *, per_run_limit_usd, monthly_limit_usd, ledger_path, clock):
     """The pre-spend checks, in order: a usable estimate; the per-run limit;
-    a readable ledger; a ledger that can be appended to (created if missing,
-    with its folder); the monthly limit. A figure equal to a limit passes."""
+    a readable ledger (a missing one counts as zero); the monthly limit; a
+    ledger that can be appended to (created if missing, with its folder). A
+    run refused by a limit creates nothing. A figure equal to a limit passes."""
     per_run = _limit(per_run_limit_usd, "per_run_limit_usd")
     monthly = _limit(monthly_limit_usd, "monthly_limit_usd")
 
@@ -728,14 +774,6 @@ def check_limits(estimate, *, per_run_limit_usd, monthly_limit_usd, ledger_path,
     spend = read_month_spend(ledger_path, clock)
     if not spend.ok:
         return refused(spend.refusal, spend)
-    problem = _probe(ledger_path)
-    if problem is not None:
-        message = ("The spend ledger at %s cannot be written (%s), so this run's spending "
-                   "could not be recorded and the run was not started. Make the ledger file "
-                   "and its folder writable, or set ledger_path to a writable file %s."
-                   % (ledger_path, problem, FIX_HINT))
-        return refused(Refusal(REASON_LEDGER_UNWRITABLE, message, {"ledger_path": ledger_path}),
-                       spend)
 
     try:
         with decimal.localcontext(_money_context()):
@@ -758,6 +796,17 @@ def check_limits(estimate, *, per_run_limit_usd, monthly_limit_usd, ledger_path,
             "month": spend.month, "month_spend": spend.total, "estimate": estimate.total,
             "total": combined, "limit": monthly,
             "estimated_entries": spend.estimated_entries}), spend)
+
+    # Only a run both limits allow gets this far, so a refused run creates
+    # no ledger file and no folder.
+    problem = _probe(ledger_path)
+    if problem is not None:
+        message = ("The spend ledger at %s cannot be written (%s), so this run's spending "
+                   "could not be recorded and the run was not started. Make the ledger file "
+                   "and its folder writable, or set ledger_path to a writable file %s."
+                   % (ledger_path, problem, FIX_HINT))
+        return refused(Refusal(REASON_LEDGER_UNWRITABLE, message, {"ledger_path": ledger_path}),
+                       spend)
 
     message = ("This run is estimated at %s, within the per-run limit of %s. With it this "
                "UTC month's spending would be %s of the monthly limit of %s.%s"
