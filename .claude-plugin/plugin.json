@@ -94,6 +94,33 @@
       "description": "The most tokens one model call may produce, reasoning included. A whole number of at least 1.",
       "default": 8000,
       "min": 1
+    },
+    "ledger_path": {
+      "type": "string",
+      "title": "Spend ledger file",
+      "description": "File that records the date and cost of every paid call, used for the monthly limit. It is written even when saving runs is off. Use an absolute path or one that starts with ~/.",
+      "default": "~/.llm-council/ledger.jsonl"
+    },
+    "estimate_answer_tokens": {
+      "type": "number",
+      "title": "Estimated answer length (tokens)",
+      "description": "The length the cost estimate assumes for one answer or review. A whole number of at least 1.",
+      "default": 1500,
+      "min": 1
+    },
+    "estimate_reasoning_multiplier": {
+      "type": "number",
+      "title": "Estimated output multiplier",
+      "description": "The cost estimate assumes each call is billed for this many times the answer length, to cover reasoning. It must be greater than 0.",
+      "default": 3,
+      "min": 0
+    },
+    "estimate_bytes_per_token": {
+      "type": "number",
+      "title": "Estimated bytes per token",
+      "description": "The cost estimate counts this many bytes of text as one token. It must be greater than 0.",
+      "default": 4,
+      "min": 0
     }
   },
   "mcpServers": {
@@ -116,7 +143,11 @@
         "CLAUDE_PLUGIN_OPTION_RUNS_DIR": "${user_config.runs_dir}",
         "CLAUDE_PLUGIN_OPTION_MIN_ANSWERS": "${user_config.min_answers}",
         "CLAUDE_PLUGIN_OPTION_REQUEST_TIMEOUT_SECONDS": "${user_config.request_timeout_seconds}",
-        "CLAUDE_PLUGIN_OPTION_MAX_OUTPUT_TOKENS": "${user_config.max_output_tokens}"
+        "CLAUDE_PLUGIN_OPTION_MAX_OUTPUT_TOKENS": "${user_config.max_output_tokens}",
+        "CLAUDE_PLUGIN_OPTION_LEDGER_PATH": "${user_config.ledger_path}",
+        "CLAUDE_PLUGIN_OPTION_ESTIMATE_ANSWER_TOKENS": "${user_config.estimate_answer_tokens}",
+        "CLAUDE_PLUGIN_OPTION_ESTIMATE_REASONING_MULTIPLIER": "${user_config.estimate_reasoning_multiplier}",
+        "CLAUDE_PLUGIN_OPTION_ESTIMATE_BYTES_PER_TOKEN": "${user_config.estimate_bytes_per_token}"
       }
     }
   }

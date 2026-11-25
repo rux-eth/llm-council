@@ -51,6 +51,10 @@ EXPECTED_DEFAULTS = {
     "min_answers": 3,
     "request_timeout_seconds": 120.0,
     "max_output_tokens": 8000,
+    "ledger_path": "/home/example/.llm-council/ledger.jsonl",
+    "estimate_answer_tokens": 1500,
+    "estimate_reasoning_multiplier": 3.0,
+    "estimate_bytes_per_token": 4.0,
 }
 ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
@@ -68,6 +72,10 @@ OVERRIDES = {
     "min_answers": ("4", 4),
     "request_timeout_seconds": ("30", 30.0),
     "max_output_tokens": ("1000", 1000),
+    "ledger_path": ("/srv/council/spend.jsonl", "/srv/council/spend.jsonl"),
+    "estimate_answer_tokens": ("900", 900),
+    "estimate_reasoning_multiplier": ("2.5", 2.5),
+    "estimate_bytes_per_token": ("3.5", 3.5),
 }
 
 # Manifest form of each kind, written by hand from the plugins reference.
@@ -255,6 +263,8 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             checker_max_passes="2", staleness_days="30", per_run_limit_usd="2",
             monthly_limit_usd="20", save_runs="true", runs_dir="~/.llm-council/runs",
             min_answers="3", request_timeout_seconds="120", max_output_tokens="8000",
+            ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
+            estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
             with self.subTest(key=key):
@@ -348,6 +358,13 @@ class TestInvalidValues(unittest.TestCase):
             ("runs_dir", {"runs_dir": "~someone/runs"}),
             ("checker_max_passes", {"checker_max_passes": "2.0000000000000001"}),
             ("council_models", {"council_models": "lab/a b,lab/c,lab/d"}),
+            ("ledger_path", {"ledger_path": "relative/ledger.jsonl"}),
+            ("estimate_answer_tokens", {"estimate_answer_tokens": "0"}),
+            ("estimate_answer_tokens", {"estimate_answer_tokens": "1.5"}),
+            ("estimate_reasoning_multiplier", {"estimate_reasoning_multiplier": "0"}),
+            ("estimate_reasoning_multiplier", {"estimate_reasoning_multiplier": "-1"}),
+            ("estimate_bytes_per_token", {"estimate_bytes_per_token": "0"}),
+            ("estimate_bytes_per_token", {"estimate_bytes_per_token": "inf"}),
         ]
         for setting, values in cases:
             with self.subTest(setting=setting, values={k: v[:20] for k, v in values.items()}):
@@ -376,8 +393,20 @@ class TestInvalidValues(unittest.TestCase):
         self.assertNotIn(long_digits, str(error))
         self.assertLess(len(str(error)), 1000)
 
+    def test_ledger_path_needs_home_from_the_mapping(self):
+        mapping = env(runs_dir="/srv/runs")
+        del mapping["HOME"]
+        with self.assertRaises(config.ConfigError) as caught:
+            config.load_config(mapping)
+        self.assertEqual([key for key, _ in caught.exception.problems], ["ledger_path"])
+        self.assertIn("HOME", str(caught.exception))
+        self.assertEqual(
+            config.load_config(dict(mapping, **{PREFIX + "LEDGER_PATH": "/srv/l.jsonl"})).ledger_path,
+            "/srv/l.jsonl")
+
     def test_runs_dir_needs_home_from_the_mapping(self):
-        mapping = env()
+        # The ledger path is set absolute so that only runs_dir needs HOME here.
+        mapping = env(ledger_path="/srv/ledger.jsonl")
         del mapping["HOME"]
         for values in ({}, {PREFIX + "RUNS_DIR": "~/runs"}):
             with self.subTest(values=values):
@@ -483,6 +512,10 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["min_answers"]["min"], 2)
         self.assertEqual(options["request_timeout_seconds"]["default"], 120)
         self.assertEqual(options["max_output_tokens"]["default"], 8000)
+        self.assertEqual(options["ledger_path"]["default"], "~/.llm-council/ledger.jsonl")
+        self.assertEqual(options["estimate_answer_tokens"]["default"], 1500)
+        self.assertEqual(options["estimate_reasoning_multiplier"]["default"], 3)
+        self.assertEqual(options["estimate_bytes_per_token"]["default"], 4)
 
     def test_structure(self):
         manifest = load_manifest()

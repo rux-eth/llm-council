@@ -10,6 +10,8 @@ Settings are read in `backend/config.py`, which holds every setting's default an
 
 A context checker reads each question's context before the council runs, and it can pass context that is still missing something, so a clean check is weak evidence that the context is complete.
 
+Cost controls are in `backend/costs.py`: it estimates a run's cost from the context's size and the listed prices, refuses a run above the per-run or monthly limit before any paid call, and records the date and cost of every paid call in a spend ledger even when saving runs is off, though nothing calls it yet. The estimate is a guess and the actual cost can be higher, so also set a credit limit on your OpenRouter key itself, the only cap that holds if something bypasses the plugin.
+
 ## Credit
 
 The original LLM Council was written by Andrej Karpathy: https://github.com/karpathy/llm-council

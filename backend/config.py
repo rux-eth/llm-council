@@ -93,6 +93,14 @@ SETTINGS = (
     Setting("request_timeout_seconds", KIND_NUMBER, default=120.0, above=0),
     # Always a positive whole number: the cap cannot be switched off.
     Setting("max_output_tokens", KIND_INTEGER, default=8000, minimum=1),
+    # The spend ledger has its own path, so changing runs_dir keeps the month's count.
+    Setting("ledger_path", KIND_PATH, default="~/.llm-council/ledger.jsonl"),
+    # The cost estimate's assumptions: the visible length of one answer or
+    # review, how many times that much output a call is billed for (reasoning
+    # included), and how many UTF-8 bytes of prompt make one token.
+    Setting("estimate_answer_tokens", KIND_INTEGER, default=1500, minimum=1),
+    Setting("estimate_reasoning_multiplier", KIND_NUMBER, default=3.0, above=0),
+    Setting("estimate_bytes_per_token", KIND_NUMBER, default=4.0, above=0),
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}
