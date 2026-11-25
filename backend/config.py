@@ -15,7 +15,8 @@ Claude Code hands each option to the plugin's processes as text in the
 variable CLAUDE_PLUGIN_OPTION_<KEY in upper case>. A number arrives as plain
 decimal text ("0.75", "2"), a true/false option as "true" or "false", a list
 of model ids joined by commas with no space, and a path exactly as typed,
-with no "~" expanded. Hook processes see only options that have a stored
+with no "~" expanded. Surrounding whitespace is removed from every value,
+the key included. Hook processes see only options that have a stored
 value, so a missing, empty or unsubstituted ("${user_config.") variable means
 "use this module's default".
 
@@ -102,6 +103,10 @@ MAX_COUNCIL_MODELS = len(LABEL_LETTERS)
 # Plain decimal text in ASCII digits: no exponent, no underscores, no words.
 _DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\Z")
 
+# A whole number as text: an optional sign, digits, and an optional decimal
+# part made only of zeros ("3", "+3", "3.", "3.00").
+_WHOLE_TEXT = re.compile(r"([+-]?)([0-9]+)(?:\.0*)?\Z")
+
 
 # -- Errors ----------------------------------------------------------------
 
@@ -145,8 +150,20 @@ def read_raw(environ, key):
 # -- Decoders (text to value, one per kind) --------------------------------
 
 
+def _has_space_or_control(text):
+    return any(ch.isspace() or not ch.isprintable() for ch in text)
+
+
 def decode_secret(text):
-    return text
+    """Remove surrounding whitespace, such as the line break a paste brings.
+    Whitespace or a control character left inside is refused; the refusal
+    never shows any part of the key."""
+    key = text.strip()
+    if _has_space_or_control(key):
+        raise InvalidValue(
+            "has a space, line break or control character inside the key; paste the "
+            "key again as one unbroken line")
+    return key
 
 
 def decode_string(text):
@@ -164,21 +181,18 @@ def decode_number(text):
 
 
 def decode_integer(text):
-    stripped = text.strip()
-    if not _DECIMAL_TEXT.match(stripped):
+    """Wholeness is decided from the text, never from a float: "2.0000000000000001"
+    is refused although it rounds to 2.0 as a float."""
+    match = _WHOLE_TEXT.match(text.strip())
+    if not match:
         raise InvalidValue("must be a whole number written in plain digits, such as 3")
-    value = float(stripped)
-    if not math.isfinite(value):
+    sign, digits = match.group(1), match.group(2).lstrip("0") or "0"
+    # The same size limit as decode_number. Once the digits pass it they are a
+    # few hundred at most, so int() reads them the same on every supported Python.
+    if not math.isfinite(float(digits)):
         raise InvalidValue("is too large to be read as a number")
-    if not value.is_integer():
-        raise InvalidValue("must be a whole number written in plain digits, such as 3")
-    # The value is finite, so after leading zeros the whole part has at most a
-    # few hundred digits: int() reads it the same on every supported Python.
-    whole = stripped.split(".", 1)[0]
-    negative = whole.startswith("-")
-    digits = whole.lstrip("+-").lstrip("0") or "0"
     number = int(digits)
-    return -number if negative else number
+    return -number if sign == "-" else number
 
 
 def decode_boolean(text):
@@ -197,6 +211,10 @@ def decode_model_list(text):
         raise InvalidValue(
             "has an empty entry; list model ids separated by commas, with an id "
             "between every two commas and none after the last")
+    if any(_has_space_or_control(item) for item in items):
+        raise InvalidValue(
+            "has a model id with a space or other whitespace inside it; model ids hold "
+            "no spaces, so separate the ids with commas only")
     if len(set(items)) != len(items):
         raise InvalidValue("lists the same model id more than once; list each model once")
     if len(items) > MAX_COUNCIL_MODELS:
@@ -206,14 +224,25 @@ def decode_model_list(text):
 
 
 def decode_path(text, environ):
-    """Expand a leading "~" (from the mapping's HOME when it has one) and
-    return the absolute, normalised path. A relative path is refused, because
+    """Remove surrounding whitespace, expand a leading "~" or "~/" from the
+    mapping's HOME, and return the absolute, normalised path. Nothing outside
+    the mapping is read: with no HOME in it, a path starting with "~" is
+    refused, and so is the "~name" form. A relative path is refused, because
     the plugin's processes do not share a working folder."""
-    if text == "~" or text.startswith("~/"):
-        home = environ.get("HOME") or os.path.expanduser("~")
-        expanded = home + text[1:]
+    path = text.strip()
+    if path == "~" or path.startswith("~/"):
+        home = environ.get("HOME")
+        if not home:
+            raise InvalidValue(
+                "starts with ~, but the home folder (HOME) is not set for the plugin's "
+                "processes; set it to an absolute folder path instead")
+        expanded = home + path[1:]
+    elif path.startswith("~"):
+        raise InvalidValue(
+            "starts with ~ followed by a name, which is not supported; set it to an "
+            "absolute folder path or one that starts with ~/")
     else:
-        expanded = os.path.expanduser(text)
+        expanded = path
     if not os.path.isabs(expanded):
         raise InvalidValue("must be an absolute folder path, or one that starts with ~/")
     return os.path.normpath(expanded)

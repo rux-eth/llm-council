@@ -137,6 +137,12 @@ class TestDecoders(unittest.TestCase):
             (config.decode_integer, "3.0", 3),
             (config.decode_integer, "0" * 5000 + "7", 7),
             (config.decode_integer, "-4", -4),
+            (config.decode_integer, "+3", 3),
+            (config.decode_integer, "3.", 3),
+            (config.decode_integer, "3.000", 3),
+            (config.decode_integer, " 3.0 ", 3),
+            (config.decode_secret, "  " + FAKE_KEY + "\n", FAKE_KEY),
+            (config.decode_secret, "\t" + FAKE_KEY + "\r\n", FAKE_KEY),
             (config.decode_boolean, "true", True),
             (config.decode_boolean, "false", False),
             (config.decode_string, " lab/x ", "lab/x"),
@@ -170,6 +176,10 @@ class TestDecoders(unittest.TestCase):
             (config.decode_integer, "9" * 400),
             (config.decode_integer, "nan"),
             (config.decode_integer, "٣"),
+            (config.decode_integer, "2.0000000000000001"),
+            (config.decode_integer, "3.0000000000000000000001"),
+            (config.decode_integer, "2.9999999999999999"),
+            (config.decode_integer, ".0"),
             (config.decode_boolean, "True"),
             (config.decode_boolean, "yes"),
             (config.decode_boolean, "1"),
@@ -179,6 +189,9 @@ class TestDecoders(unittest.TestCase):
             (config.decode_model_list, "lab/a,lab/a"),
             (config.decode_model_list, "lab/a, lab/a "),
             (config.decode_model_list, ",".join("lab/m%d" % i for i in range(27))),
+            (config.decode_model_list, "lab/a b,lab/c"),
+            (config.decode_model_list, "lab/a\tb"),
+            (config.decode_model_list, "lab/a,lab/b\nlab/c"),
         ]
         for decoder, text in table:
             with self.subTest(decoder=decoder.__name__, text=text[:20]):
@@ -196,14 +209,27 @@ class TestDecoders(unittest.TestCase):
             ("~", "/home/example"),
             ("/srv/runs/", "/srv/runs"),
             ("/srv/a/../runs", "/srv/runs"),
+            ("  /srv/runs \n", "/srv/runs"),
+            (" ~/runs\t", "/home/example/runs"),
         ]
         for text, expected in table:
             with self.subTest(text=text):
                 self.assertEqual(config.decode_path(text, {"HOME": HOME}), expected)
-        for text in ("runs", "./runs", "~no-such-user-for-this-test/runs"):
+        for text in ("runs", "./runs", "~no-such-user-for-this-test/runs", "~root/runs",
+                     "~root", " ~root/runs"):
             with self.subTest(text=text):
                 with self.assertRaises(config.InvalidValue):
                     config.decode_path(text, {"HOME": HOME})
+
+    def test_path_home_comes_only_from_the_mapping(self):
+        for mapping in ({}, {"HOME": ""}, {"OTHER": HOME}):
+            for text in ("~", "~/runs"):
+                with self.subTest(mapping=mapping, text=text):
+                    with self.assertRaises(config.InvalidValue) as caught:
+                        config.decode_path(text, mapping)
+                    self.assertIn("HOME", str(caught.exception))
+        # An absolute path needs no HOME.
+        self.assertEqual(config.decode_path("/srv/runs", {}), "/srv/runs")
 
 
 class TestDefaultsAndOverrides(unittest.TestCase):
@@ -245,6 +271,14 @@ class TestDefaultsAndOverrides(unittest.TestCase):
         loaded = load(openrouter_api_key=FAKE_KEY)
         self.assertEqual(loaded.openrouter_api_key, FAKE_KEY)
         self.assertIs(loaded.has_api_key, True)
+
+    def test_key_surrounding_whitespace_is_removed(self):
+        loaded = load(openrouter_api_key="  " + FAKE_KEY + "\n")
+        self.assertEqual(loaded.openrouter_api_key, FAKE_KEY)
+
+    def test_runs_dir_surrounding_whitespace_is_removed(self):
+        self.assertEqual(load(runs_dir="/srv/council-runs \n").runs_dir, "/srv/council-runs")
+        self.assertEqual(load(runs_dir=" /srv/council-runs").runs_dir, "/srv/council-runs")
 
     def test_unsubstituted_key_is_unset(self):
         loaded = load(openrouter_api_key="${user_config.openrouter_api_key}")
@@ -311,6 +345,9 @@ class TestInvalidValues(unittest.TestCase):
             ("save_runs", {"save_runs": "yes"}),
             ("save_runs", {"save_runs": "TRUE"}),
             ("runs_dir", {"runs_dir": "relative/runs"}),
+            ("runs_dir", {"runs_dir": "~someone/runs"}),
+            ("checker_max_passes", {"checker_max_passes": "2.0000000000000001"}),
+            ("council_models", {"council_models": "lab/a b,lab/c,lab/d"}),
         ]
         for setting, values in cases:
             with self.subTest(setting=setting, values={k: v[:20] for k, v in values.items()}):
@@ -339,6 +376,19 @@ class TestInvalidValues(unittest.TestCase):
         self.assertNotIn(long_digits, str(error))
         self.assertLess(len(str(error)), 1000)
 
+    def test_runs_dir_needs_home_from_the_mapping(self):
+        mapping = env()
+        del mapping["HOME"]
+        for values in ({}, {PREFIX + "RUNS_DIR": "~/runs"}):
+            with self.subTest(values=values):
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.load_config(dict(mapping, **values))
+                self.assertEqual([key for key, _ in caught.exception.problems], ["runs_dir"])
+                self.assertIn("HOME", str(caught.exception))
+        self.assertEqual(
+            config.load_config(dict(mapping, **{PREFIX + "RUNS_DIR": "/srv/runs"})).runs_dir,
+            "/srv/runs")
+
     def test_config_error_is_a_value_error(self):
         self.assertTrue(issubclass(config.ConfigError, ValueError))
 
@@ -359,6 +409,21 @@ class TestKeySecrecy(unittest.TestCase):
         for text in (str(error), repr(error), repr(error.problems), repr(error.args)):
             self.assertNotIn(FAKE_KEY, text)
             self.assertNotIn(FAKE_KEY[-12:], text)
+
+    def test_key_with_inner_whitespace_or_control_character_is_refused(self):
+        head, tail = FAKE_KEY[:20], FAKE_KEY[20:]
+        for inner in (" ", "\t", "\n", "\r", "\x00", "\x1b", "\x7f"):
+            with self.subTest(inner=repr(inner)):
+                with self.assertRaises(config.ConfigError) as caught:
+                    load(openrouter_api_key=" " + head + inner + tail + "\n")
+                error = caught.exception
+                self.assertEqual([key for key, _ in error.problems], ["openrouter_api_key"])
+                text = str(error) + repr(error) + repr(error.problems)
+                self.assertIn("openrouter_api_key", str(error))
+                self.assertIn("settings", str(error))
+                self.assertNotIn(head, text)
+                self.assertNotIn(tail, text)
+                self.assertNotIn("sk-or", text)
 
     def test_key_not_in_model_check_text(self):
         loaded = load(openrouter_api_key=FAKE_KEY, council_models="lab/a,lab/b",
@@ -442,6 +507,13 @@ class TestManifestAgreement(unittest.TestCase):
                     self.assertIn(phrase, text)
 
 
+# The whole number 2 is not scanned for. It equals the per-run limit, but it also
+# appears across backend/ as indents, counts and the smallest number of answers,
+# and those cannot be told apart from the limit. The limit written as a decimal
+# (2.0) is still caught. Only this one value is exempt.
+WHOLE_NUMBERS_NOT_SCANNED = {2}
+
+
 def scan_for_hardcoding(source, model_ids, dollar_defaults):
     """Return (line, literal) for each literal that looks like a hardcoded setting."""
     prefixes = {model_id.split("/", 1)[0] + "/" for model_id in model_ids}
@@ -454,10 +526,13 @@ def scan_for_hardcoding(source, model_ids, dollar_defaults):
             if any(model_id in value for model_id in model_ids) or \
                     any(prefix in value for prefix in prefixes):
                 found.append((node.lineno, value))
-        # Money is written as a decimal. A whole-number literal such as 2 cannot be
-        # told apart from a count or an indent; settings of that kind are covered by
-        # tests that change the setting and see the behaviour change.
-        if isinstance(value, float) and value in dollar_defaults:
+        # A dollar default is caught written as a decimal (20.0) or as a whole
+        # number (20). True and False are not numbers here.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if isinstance(value, int) and value in WHOLE_NUMBERS_NOT_SCANNED:
+            continue
+        if value in dollar_defaults:
             found.append((node.lineno, value))
     return found
 
@@ -481,6 +556,18 @@ class TestNoHardcodedSettings(unittest.TestCase):
         )
         lines = sorted(line for line, _ in scan_for_hardcoding(planted, model_ids, dollars))
         self.assertEqual(lines, [1, 2, 3, 4])
+
+    def test_scanner_catches_a_whole_number_dollar_limit(self):
+        model_ids, dollars = self.defaults()
+        planted = (
+            'MONTHLY_CAP = 20\n'
+            'INDENT = 2\n'
+            'FLAG = True\n'
+            'RUN = 2.0\n'
+            'OTHER = 21\n'
+        )
+        found = scan_for_hardcoding(planted, model_ids, dollars)
+        self.assertEqual(sorted(line for line, _ in found), [1, 4])
 
     def test_backend_outside_config_has_no_setting_literals(self):
         model_ids, dollars = self.defaults()
@@ -512,9 +599,11 @@ class TestModuleShape(unittest.TestCase):
         # load_config takes a mapping; the module itself never looks at os.environ.
         for node in ast.walk(self.tree()):
             if isinstance(node, ast.Attribute):
-                self.assertNotIn(node.attr, {"environ", "getenv", "environb"})
+                self.assertNotIn(node.attr, {"environ", "getenv", "environb", "expanduser",
+                                             "expandvars", "getpwnam", "getpwuid"})
             if isinstance(node, ast.Name):
-                self.assertNotIn(node.id, {"getenv", "load_dotenv"})
+                self.assertNotIn(node.id, {"getenv", "load_dotenv", "expanduser",
+                                           "expandvars", "getpwnam", "getpwuid"})
 
     def test_module_level_code_only_defines(self):
         allowed = (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign,

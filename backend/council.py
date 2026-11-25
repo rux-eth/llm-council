@@ -82,8 +82,9 @@ LABEL_LETTERS = string.ascii_uppercase
 LABEL_TEXT = "Response {label}"
 
 # A stage 2 review needs at least one other answer to rank, so a run needs at
-# least two answers to reach stage 2. Structural, not a tuning threshold: the
-# setting's own floor (3) is validated where the settings are read.
+# least two answers to reach stage 2. Structural, not a tuning threshold. It is
+# also the lowest value the min_answers setting accepts (its default is 3),
+# checked where the settings are read.
 STRUCTURAL_MIN_ANSWERS = 2
 
 # -- Quoting ---------------------------------------------------------------
