@@ -6,8 +6,9 @@
 
 A pure function. It makes no call and reads no setting, file, clock or
 environment: the thresholds arrive as arguments (the caller reads them
-through backend/config.py), and the inputs are the plain data the other
-modules produce:
+through backend/config.py, whose settings table is read here only for the
+range each threshold must fall in), and the inputs are the plain data the
+other modules produce:
 
 - `run`: the run record from council.run_council (status, council_models,
   answers, reviews, chairman, conditional);
@@ -46,13 +47,16 @@ that names its value (0.55 is exactly 55/100), so a share on the boundary is
 never pushed to either side by binary rounding.
 
 Malformed input never raises and never gives high: the signal it feeds
-allows the label stated for its "unusable" case, and the record says why.
+allows the label stated for its "unusable" case, and the record says why. A
+threshold outside the range its setting allows is unusable in the same way.
 Text from a model (the chairman's lower_reason) is kept in the record as data
 and never read by the rule.
 """
 
 import fractions
 import math
+
+from . import config
 
 HIGH = "high"
 MEDIUM = "medium"
@@ -65,6 +69,15 @@ _RANK = {name: index for index, name in enumerate(LABELS)}
 # The chairman's request moves the label this many places down the scale.
 # Fixed by design, not a setting: the request is a yes or no.
 CHAIRMAN_STEP = 1
+
+# The setting behind each threshold argument. Its allowed range is read from
+# the settings table at each call, so the bounds are written in one place.
+THRESHOLD_SETTINGS = {
+    "high_agreement": "confidence_high_agreement",
+    "medium_agreement": "confidence_medium_agreement",
+    "ranking_consensus": "confidence_ranking_consensus",
+    "ranking_min_voters": "confidence_ranking_min_voters",
+}
 
 # Names of the inputs, as the modules that produce them write them.
 RUN_COMPLETE = "complete"
@@ -177,32 +190,54 @@ def _answer_models(run):
     return authors
 
 
+def _in_range(name, value):
+    """Whether the exact `value` is inside the range the settings table gives
+    the threshold `name` (minimum and maximum inclusive, above exclusive)."""
+    key = THRESHOLD_SETTINGS[name]
+    setting = next(item for item in config.SETTINGS if item.key == key)
+    low, high, above = (None if bound is None else _exact(bound)
+                        for bound in (setting.minimum, setting.maximum, setting.above))
+    if low is not None and value < low:
+        return False
+    if high is not None and value > high:
+        return False
+    return above is None or value > above
+
+
 def _thresholds(high, medium, consensus, min_voters):
-    exact_high, exact_medium, exact_consensus = _exact(high), _exact(medium), _exact(consensus)
-    problems = []
-    for name, value in (("high_agreement", exact_high), ("medium_agreement", exact_medium),
-                        ("ranking_consensus", exact_consensus)):
-        if value is None:
+    """The thresholds record, the agreement thresholds (or None) with the
+    reason its signal gives when they cannot be used, and the same for the
+    rankings."""
+    given = (("high_agreement", high, _exact(high)),
+             ("medium_agreement", medium, _exact(medium)),
+             ("ranking_consensus", consensus, _exact(consensus)),
+             ("ranking_min_voters", min_voters,
+              fractions.Fraction(min_voters) if _is_int(min_voters) else None))
+    problems, state = [], {}
+    for name, _, exact in given:
+        if exact is None:
             problems.append(name + "_unusable")
-    if not _is_int(min_voters):
-        problems.append("ranking_min_voters_unusable")
-    agreement = None
-    if exact_high is not None and exact_medium is not None:
-        if exact_high < exact_medium:
-            problems.append("high_agreement_below_medium_agreement")
-        else:
-            agreement = (exact_high, exact_medium)
-    rankings = None
-    if exact_consensus is not None and _is_int(min_voters):
-        rankings = (consensus, min_voters)
-    record = {
-        "high_agreement": high if exact_high is not None else None,
-        "medium_agreement": medium if exact_medium is not None else None,
-        "ranking_consensus": consensus if exact_consensus is not None else None,
-        "ranking_min_voters": min_voters if _is_int(min_voters) else None,
-        "problems": problems,
-    }
-    return record, agreement, rankings
+            state[name] = "threshold_unusable"
+        elif not _in_range(name, exact):
+            problems.append(name + "_out_of_range")
+            state[name] = "threshold_out_of_range"
+
+    def blocked(names):
+        reasons = [state[name] for name in names if name in state]
+        if "threshold_unusable" in reasons:
+            return "threshold_unusable"
+        return reasons[0] if reasons else None
+
+    agreement_block = blocked(("high_agreement", "medium_agreement"))
+    if agreement_block is None and _exact(high) < _exact(medium):
+        problems.append("high_agreement_below_medium_agreement")
+        agreement_block = "threshold_unusable"
+    agreement = (high, medium) if agreement_block is None else None
+    rankings_block = blocked(("ranking_consensus", "ranking_min_voters"))
+    rankings = (consensus, min_voters) if rankings_block is None else None
+    record = {name: (value if exact is not None else None) for name, value, exact in given}
+    record["problems"] = problems
+    return record, (agreement, agreement_block), (rankings, rankings_block)
 
 
 # -- Signals ---------------------------------------------------------------
@@ -276,20 +311,25 @@ def _chairman(run, count):
 
 
 def _agreement_signal(fields, count, agreement):
+    thresholds, blocked = agreement
     if fields is None:
-        return _signal(None, "not_read", largest_group=None, answers=count)
+        return _signal(None, "not_read", largest_group=None, answers=count, positions=None,
+                       share_numerator=None, share_denominator=None)
     largest = fields[FIELD_LARGEST_GROUP]
-    if agreement is None:
-        return _signal(LOW, "threshold_unusable", largest_group=largest, answers=count)
-    high, medium = agreement
+    # The share kept as two whole numbers, so the record stays exact.
     share = fractions.Fraction(largest, count)
-    if share >= high:
+    details = {"largest_group": largest, "answers": count, "positions": fields[FIELD_POSITIONS],
+               "share_numerator": share.numerator, "share_denominator": share.denominator}
+    if thresholds is None:
+        return _signal(LOW, blocked, **details)
+    high, medium = thresholds
+    if at_or_above(largest, count, high):
         allows, reason = HIGH, "at_high_threshold"
-    elif share >= medium:
+    elif at_or_above(largest, count, medium):
         allows, reason = MEDIUM, "at_medium_threshold"
     else:
         allows, reason = LOW, "below_medium_threshold"
-    return _signal(allows, reason, largest_group=largest, answers=count)
+    return _signal(allows, reason, **details)
 
 
 def _objection_signal(fields):
@@ -359,6 +399,7 @@ def _usable_rankings(reviews, authors):
 
 
 def _rankings_signal(run, authors, rankings):
+    rankings, blocked = rankings
     used, excluded = _usable_rankings(_get(run, "reviews"), authors or [])
     per_answer = []
     for model in authors or []:
@@ -367,7 +408,7 @@ def _rankings_signal(run, authors, rankings):
                            "first_places": sum(1 for ranking in votes if ranking[0] == model)})
     details = {"valid_used": len(used), "excluded": excluded, "per_answer": per_answer}
     if rankings is None:
-        return _signal(MEDIUM, "threshold_unusable", **details)
+        return _signal(MEDIUM, blocked, **details)
     consensus, min_voters = rankings
     eligible = [entry for entry in per_answer
                 if entry["voters"] > 0 and entry["voters"] >= min_voters]

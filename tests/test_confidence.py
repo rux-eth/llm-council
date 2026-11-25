@@ -8,12 +8,14 @@ No transport is used: the module makes no call.
 
 import ast
 import copy
+import dataclasses
 import fractions
 import itertools
 import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)
@@ -720,9 +722,12 @@ class TestModuleShape(unittest.TestCase):
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
                 names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module is None:
+                names.update("." * node.level + alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
-                names.add("." * node.level + (node.module or ""))
-        self.assertLessEqual(names, {"fractions", "math"})
+                names.add("." * node.level + node.module)
+        # The settings table is read for the thresholds' allowed ranges only.
+        self.assertLessEqual(names, {"fractions", "math", ".config"})
 
     def test_no_io_clock_or_environment(self):
         used = {node.id for node in ast.walk(self.tree) if isinstance(node, ast.Name)}
@@ -782,6 +787,200 @@ class TestSettings(unittest.TestCase):
             ranking_consensus=loaded.confidence_ranking_consensus,
             ranking_min_voters=loaded.confidence_ranking_min_voters)
         self.assertEqual(record["label"], MEDIUM)
+
+
+class TestEachThresholdMoves(unittest.TestCase):
+    """For each threshold, a run whose label changes when only that setting
+    changes, one answer either side of the line, worked by hand."""
+
+    def agreement(self, run, **overrides):
+        record = conf(run, **overrides)
+        return record["label"], record["signals"]["agreement"]["reason"]
+
+    def test_high_threshold_three_of_four(self):
+        # 3 of 4 is exactly 0.75. With the high threshold at 0.75 (medium at
+        # its default 0.75): 3/4 >= 0.75, high. At 1.0: 3/4 < 1, then
+        # 3/4 >= 0.75, medium. Every other signal is clean.
+        run = make_run(positions=2, largest=3)
+        self.assertEqual(self.agreement(run, high_agreement=0.75), (HIGH, "at_high_threshold"))
+        self.assertEqual(self.agreement(run, high_agreement=1.0), (MEDIUM, "at_medium_threshold"))
+
+    def test_high_threshold_through_load_config(self):
+        # The decimal text "0.75" read by load_config; 3/4 >= 3/4, high.
+        loaded = config.load_config({"HOME": "/home/example",
+                                     "CLAUDE_PLUGIN_OPTION_CONFIDENCE_HIGH_AGREEMENT": "0.75"})
+        self.assertEqual(loaded.confidence_high_agreement, 0.75)
+        record = confidence.compute_confidence(
+            make_run(positions=2, largest=3), make_state(), GROUNDED_SOURCES,
+            high_agreement=loaded.confidence_high_agreement,
+            medium_agreement=loaded.confidence_medium_agreement,
+            ranking_consensus=loaded.confidence_ranking_consensus,
+            ranking_min_voters=loaded.confidence_ranking_min_voters)
+        self.assertEqual(record["label"], HIGH)
+
+    def test_medium_threshold_one_answer_either_side(self):
+        cases = [
+            # 2 of 3: 2/3 = 0.666... < 0.7, low.
+            (3, 2, 2, 0.7, LOW, "below_medium_threshold"),
+            # 7 of 10: 7/10 = 0.7 exactly, at the line, medium.
+            (10, 2, 7, 0.7, MEDIUM, "at_medium_threshold"),
+            # 10 of 20: 10/20 = 0.5 < 0.55, low.
+            (20, 2, 10, 0.55, LOW, "below_medium_threshold"),
+            # 11 of 20: 11/20 = 0.55 exactly, at the line, medium.
+            (20, 2, 11, 0.55, MEDIUM, "at_medium_threshold"),
+        ]
+        for n, positions, largest, medium, expected, reason in cases:
+            with self.subTest(n=n, largest=largest, medium=medium):
+                run = make_run(n=n, positions=positions, largest=largest)
+                self.assertEqual(self.agreement(run, medium_agreement=medium), (expected, reason))
+
+    def test_unknown_checker_status_with_a_clean_second_look_is_medium(self):
+        # The second look is clean (status ok, no splits), so only the
+        # checker's own signal can hold the label at medium.
+        for status in ("great", ["satisfied"], 7, None):
+            with self.subTest(status=status):
+                state = make_state()
+                state["status"] = status
+                record = conf(make_run(), state)
+                self.assertEqual(record["signals"]["second_look"]["allows"], HIGH)
+                self.assertEqual(record["signals"]["checker"]["reason"], "checker_unusable")
+                self.assertEqual(record["signals"]["checker"]["allows"], MEDIUM)
+                self.assertEqual(record["label"], MEDIUM)
+                self.assertEqual(record["limited_by"], ["checker"])
+
+    def test_invalid_review_with_a_ranking_is_not_a_vote(self):
+        # Three answers. Reviewer 0 ranks answer 1 first; reviewers 1 and 2
+        # rank answer 0 first, so with all three counted answer 0 has 2 of 2
+        # first places (no split). Reviewer 2's review is invalid but still
+        # carries its ranking. Counted correctly: answer 0 has 1 voter
+        # (reviewer 1), below the minimum of 2; answer 1 has 1 voter
+        # (reviewer 0); answer 2 has 2 voters (0 and 1) and 0 first places,
+        # 0/2 < 0.6666: a split, medium.
+        n3 = models(3)
+        reviews = reviews_with_firsts(n3, [1, 0, 0])
+        reviews[2]["valid"] = False
+        reviews[2]["reason"] = "The ranking named a label twice."
+        record = conf(make_run(n=3, reviews=reviews))
+        signal = record["signals"]["rankings"]
+        self.assertEqual((signal["valid_used"], signal["excluded"]), (2, 1))
+        self.assertEqual([a["voters"] for a in signal["per_answer"]], [1, 1, 2])
+        self.assertEqual(signal["reason"], "split")
+        self.assertEqual(record["label"], MEDIUM)
+
+
+class TestThresholdRanges(unittest.TestCase):
+    """A threshold passed in directly but outside the range its setting
+    allows makes its signal unusable, which never allows high."""
+
+    def test_zero_agreement_thresholds_at_one_of_four(self):
+        # 1 of 4 in 4 positions with both shares at 0: 0 is not above 0.5,
+        # so the agreement signal is unusable and allows low.
+        record = conf(make_run(positions=4, largest=1), high_agreement=0, medium_agreement=0)
+        self.assertEqual(record["thresholds"]["problems"],
+                         ["high_agreement_out_of_range", "medium_agreement_out_of_range"])
+        self.assertEqual(record["signals"]["agreement"]["reason"], "threshold_out_of_range")
+        self.assertEqual(record["label"], LOW)
+
+    def test_minimum_voters_below_two_with_one_valid_review(self):
+        # One valid review (answer 1 has 1 voter, 1 first place). A minimum
+        # of -5 or 1 is below the allowed 2: rankings unusable, medium.
+        run = make_run(reviews=reviews_with_firsts(models(4), [1, None, None, None]))
+        for min_voters in (-5, 1):
+            with self.subTest(min_voters=min_voters):
+                record = conf(run, ranking_min_voters=min_voters)
+                self.assertEqual(record["thresholds"]["problems"], ["ranking_min_voters_out_of_range"])
+                self.assertEqual(record["signals"]["rankings"]["reason"], "threshold_out_of_range")
+                self.assertEqual(record["label"], MEDIUM)
+
+    def test_zero_consensus_with_split_rankings(self):
+        # Cyclic rankings of 4 answers: each has 1 of 3 first places. A
+        # consensus of 0 would pass them; 0 is not above 0.5, so medium.
+        record = conf(make_run(rankings="split"), ranking_consensus=0)
+        self.assertEqual(record["thresholds"]["problems"], ["ranking_consensus_out_of_range"])
+        self.assertEqual(record["signals"]["rankings"]["reason"], "threshold_out_of_range")
+        self.assertEqual(record["label"], MEDIUM)
+
+    def test_edges_of_each_range(self):
+        refused = [
+            dict(high_agreement=0.5, medium_agreement=0.5),   # not above 0.5
+            dict(high_agreement=1.5),                         # above 1
+            dict(medium_agreement=1.01, high_agreement=1.01), # above 1
+            dict(ranking_consensus=0.5),                      # not above 0.5
+            dict(ranking_consensus=1.01),                     # above 1
+        ]
+        for overrides in refused:
+            with self.subTest(overrides=overrides):
+                record = conf(make_run(), **overrides)
+                self.assertTrue(all(p.endswith("_out_of_range") for p in record["thresholds"]["problems"]))
+                self.assertTrue(record["thresholds"]["problems"])
+                self.assertNotEqual(record["label"], HIGH)
+                strict_json(record)
+        allowed = [
+            dict(high_agreement=1, medium_agreement=0.51),
+            dict(high_agreement=0.51, medium_agreement=0.51),
+            dict(ranking_consensus=1),
+            dict(ranking_min_voters=2),
+        ]
+        for overrides in allowed:
+            with self.subTest(overrides=overrides):
+                record = conf(make_run(), **overrides)
+                self.assertEqual(record["thresholds"]["problems"], [])
+                self.assertEqual(record["label"], HIGH)
+
+    def test_ranges_are_read_from_the_settings_table(self):
+        # Raise the medium setting's lower bound in the table: 0.75 is then
+        # out of range, which shows the module has no copy of its own.
+        keys = {setting.key for setting in config.SETTINGS}
+        self.assertLessEqual(set(confidence.THRESHOLD_SETTINGS.values()), keys)
+        self.assertEqual(set(confidence.THRESHOLD_SETTINGS),
+                         {"high_agreement", "medium_agreement", "ranking_consensus",
+                          "ranking_min_voters"})
+        changed = tuple(dataclasses.replace(setting, above=0.8)
+                        if setting.key == "confidence_medium_agreement" else setting
+                        for setting in config.SETTINGS)
+        self.assertEqual(conf(make_run())["thresholds"]["problems"], [])
+        with mock.patch.object(config, "SETTINGS", changed):
+            record = conf(make_run())
+        self.assertEqual(record["thresholds"]["problems"], ["medium_agreement_out_of_range"])
+        self.assertEqual(record["label"], LOW)
+
+
+class TestAgreementRecord(unittest.TestCase):
+    def agreement(self, run, **overrides):
+        return conf(run, **overrides)["signals"]["agreement"]
+
+    def test_positions_and_share_are_recorded(self):
+        cases = [
+            (4, 2, 3, (2, 3, 4)),     # 3/4
+            (4, 2, 2, (2, 1, 2)),     # 2/4 = 1/2
+            (4, 1, 4, (1, 1, 1)),     # 4/4 = 1/1
+            (20, 2, 11, (2, 11, 20)), # 11/20
+            (3, 2, 2, (2, 2, 3)),     # 2/3
+        ]
+        for n, positions, largest, expected in cases:
+            with self.subTest(n=n, largest=largest):
+                signal = self.agreement(make_run(n=n, positions=positions, largest=largest))
+                self.assertEqual((signal["positions"], signal["share_numerator"],
+                                  signal["share_denominator"]), expected)
+
+    def test_entry_is_exact_strict_json(self):
+        # The same text on every interpreter: compared with a literal.
+        signal = self.agreement(make_run(n=20, positions=2, largest=11), medium_agreement=0.55)
+        self.assertEqual(strict_json(signal), (
+            '{"allows": "medium", "answers": 20, "largest_group": 11, "positions": 2, '
+            '"reason": "at_medium_threshold", "share_denominator": 20, "share_numerator": 11}'))
+
+    def test_share_is_kept_when_a_threshold_is_unusable(self):
+        signal = self.agreement(make_run(positions=2, largest=3), high_agreement=float("nan"))
+        self.assertEqual(signal["reason"], "threshold_unusable")
+        self.assertEqual((signal["positions"], signal["share_numerator"],
+                          signal["share_denominator"]), (2, 3, 4))
+
+    def test_not_read_when_the_fields_are_unusable(self):
+        signal = self.agreement(make_run(fields_valid=False))
+        self.assertEqual(strict_json(signal), (
+            '{"allows": null, "answers": 4, "largest_group": null, "positions": null, '
+            '"reason": "not_read", "share_denominator": null, "share_numerator": null}'))
 
 
 if __name__ == "__main__":

@@ -33,8 +33,8 @@ FAKE_KEY = "sk-or-v1-test-FAKE-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
 HOME = "/home/example"
 PREFIX = "CLAUDE_PLUGIN_OPTION_"
 
-# The thirteen settings this plugin declares, with their defaults, written
-# out by hand from the architecture's settings table.
+# Every setting this plugin declares, with its default, written out by hand
+# from the architecture's settings table.
 EXPECTED_DEFAULTS = {
     "council_models": (
         "openai/gpt-6.2-astra", "google/gemini-4-argon",

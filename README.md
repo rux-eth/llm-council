@@ -12,7 +12,20 @@ A context checker reads each question's context before the council runs, and it 
 
 Cost controls are in `backend/costs.py`: it estimates a run's cost from the context's size and the listed prices, refuses a run above the per-run or monthly limit before any paid call, and records the date and cost of every paid call in a spend ledger even when saving runs is off, though nothing calls it yet. The estimate is a guess and the actual cost can be higher, so also set a credit limit on your OpenRouter key itself, the only cap that holds if something bypasses the plugin.
 
-The confidence label is computed in `backend/confidence.py` as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result and the labels of the supplied sources. The chairman may then lower it by one step but never raise it, and every threshold is a setting whose default is a best guess that no source has tested.
+The confidence label is computed in `backend/confidence.py` as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result, the checker's second look and the labels of the supplied sources. The chairman may then lower it by one step but never raise it.
+
+The four labels mean this. High means every configured council model answered, the share of answers with the same bottom line is at or above the high threshold, no substantive objection stands, the checker is satisfied, the second look found no split in assumptions, the reviewers' rankings agree on a best answer, and the chairman says the key claims rest on supplied material, of which at least one source was quoted by the user or came from an outside source. Medium means the share of answers with the same bottom line reaches the medium threshold and no objection stands, but at least one condition for High is missing. Low means an answer is given, but too few answers share the same bottom line, a substantive objection still stands, or the chairman's counts could not be used. Inconclusive means no confidence can be given: a gap in the context was still unresolved when the council ran, so the answer is given only conditionally, or the run did not finish with an answer, or the chairman lowered a Low label.
+
+Four settings hold the thresholds, and each default is a best guess that no source has tested:
+
+- `confidence_high_agreement`, default 1.0: the share of answers that must share the same bottom line for High. At 1.0 every answer must.
+- `confidence_medium_agreement`, default 0.75: the same share for Medium. Three of four reaches it; two of three does not.
+- `confidence_ranking_consensus`, default 0.6666: the share of an answer's reviewers that must rank it first for the rankings to agree. It is written just under two thirds so that two of three reviewers pass.
+- `confidence_ranking_min_voters`, default 2: the fewest reviewers, other than the answer's author, that must have ranked an answer before the rankings can agree on it.
+
+Each share must be above 0.5 and at most 1, the minimum number of reviewers must be at least 2, and the high share must not be below the medium share. A value outside these limits is refused by name, and the label never reaches High with such a value.
+
+The label has known limits. Agreement between the reviewers' rankings has never been measured as a predictor of a correct answer. The code cannot tell which source an answer actually rests on: it relies on the chairman's statement and on the labels given to the supplied sources. The code also cannot tell whether the reviewers' first choice is the answer the chairman built on.
 
 ## Credit
 
