@@ -63,8 +63,11 @@ KEY_DESCRIPTION = (
     "passed only to this plugin's own processes."
 )
 
-# Nesting far beyond any interpreter's JSON recursion limit.
+# Unclosed nesting: unparsable on every interpreter, as too deep or as unterminated.
 DEEP_NESTING = 100000
+# Balanced nesting, so the text is valid JSON that is only too deep. Interpreters
+# with a stack-based limit took about 130,000 levels on the machine it was measured on.
+BALANCED_DEEP_NESTING = 1000000
 # How long the first of two concurrent writes waits for the second to start.
 OVERLAP_WINDOW_SECONDS = 0.2
 
@@ -488,6 +491,51 @@ class TestMalformedInput(ServerTestCase):
         self.assertEqual(server.close(), 0)
         self.assertIn(b"parse error", server.stderr)
         self.assertNotIn(b"Traceback", server.stderr)
+
+    def test_balanced_too_deep_line_is_a_parse_error(self):
+        server = self.start()
+        server.initialize()
+        server.send_raw(b"[" * BALANCED_DEEP_NESTING + b"]" * BALANCED_DEEP_NESTING + b"\n")
+        server.send({"jsonrpc": "2.0", "id": "after", "method": "ping"})
+        self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": "after", "result": {}})
+        self.assertEqual(server.close(), 0)
+        self.assertIn(b"parse error", server.stderr)
+        self.assertNotIn(b"Traceback", server.stderr)
+
+    def test_deeply_nested_tool_name_never_stops_the_server(self):
+        # Depths on both sides of each interpreter's parsing limit: where the line
+        # parses, the name is not a string and the call is refused by name.
+        server = self.start()
+        server.initialize()
+        for depth in (3, 500, 50000, DEEP_NESTING):
+            deep = "[" * depth + "]" * depth
+            server.send_raw((
+                '{"jsonrpc":"2.0","id":"c%d","method":"tools/call","params":{"name":%s}}\n'
+                % (depth, deep)).encode("ascii"))
+            server.send({"jsonrpc": "2.0", "id": "p%d" % depth, "method": "ping"})
+            while True:
+                msg = server.recv()
+                if msg.get("id") == "p%d" % depth:
+                    break
+                self.assertEqual(msg, {"jsonrpc": "2.0", "id": "c%d" % depth, "error": {
+                    "code": -32602, "message": "Unknown tool: the name was not a string."}})
+        self.assertEqual(server.close(), 0)
+        self.assertNotIn(b"Traceback", server.stderr)
+
+    def test_unknown_tool_reply(self):
+        server = self.start()
+        server.initialize()
+        expected = (
+            ("no_such_tool", "Unknown tool: no_such_tool"),
+            (["council_ping"], "Unknown tool: the name was not a string."),
+            (7, "Unknown tool: the name was not a string."),
+            (None, "Unknown tool: the name was not a string."),
+        )
+        for number, (name, message) in enumerate(expected):
+            server.send({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                         "params": {"name": name}})
+            self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": number, "error": {
+                "code": -32602, "message": message}})
 
     def test_nesting_near_the_interpreter_limit_never_stops_the_server(self):
         tmp = tempfile.mkdtemp()

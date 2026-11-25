@@ -378,8 +378,13 @@ class Server:
 
     def start_call(self, req_id, params):
         name = params.get("name")
+        if not isinstance(name, str):
+            # Never format a non-string name: a deeply nested one overflows the stack.
+            self.out.send(error_response(
+                req_id, INVALID_PARAMS, "Unknown tool: the name was not a string."))
+            return
         if name not in (PING_TOOL, MARKED_TOOL):
-            self.out.send(error_response(req_id, INVALID_PARAMS, "Unknown tool: %s" % (name,)))
+            self.out.send(error_response(req_id, INVALID_PARAMS, "Unknown tool: %s" % name))
             return
         arguments = params.get("arguments")
         if arguments is None:
