@@ -1,5 +1,4 @@
-"""Tests for backend/checker.py: the context checker (decision D6, D9,
-convergence amendment 1, and the PR-008 rulings Q1 to Q8).
+"""Tests for backend/checker.py: the context checker (decisions D6 and D9).
 
 Standard library only. Runs on Python 3.9 and later. The only transport is
 the fake in tests/fake_openrouter.py: no network, no key, no spend. Every
@@ -1056,10 +1055,10 @@ class DamagedStateTests(unittest.TestCase):
         self.assertTrue(is_sentence(str(caught.exception)), str(caught.exception))
         self.assertEqual(fake.count("chat"), 0)
 
-    def test_reviewer_probe_s1_mark_without_fields(self):
+    def test_mark_without_fields(self):
         self.assert_refused(edited(self.base_state(), (("marked",), [{"x": 1}])))
 
-    def test_reviewer_probe_s2_junk_record_with_a_timeout_reply(self):
+    def test_junk_record_with_a_timeout_reply(self):
         state = edited(self.base_state(), (("passes",), ["junk"]), (("passes_used",), 1),
                        (("marked",), []))
         self.assert_refused(state, fo.timeout())

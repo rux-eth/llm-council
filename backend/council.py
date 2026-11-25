@@ -20,7 +20,7 @@ A run (`run_council`):
    answer, with vote counts.
 5. Stage 3: the chairman gets the rendering, the answers with the mapping,
    the reviews and the aggregate, and closes with a COUNCIL FIELDS block that
-   is parsed and bounded here. Applying the lowering request is PR-009's.
+   is parsed and bounded here. The confidence rule applies the lowering request.
 
 No retries: each model is called at most once per stage. Every call leaves a
 record, failed or not, with its cost (None when unknown, never 0), handed to
@@ -83,13 +83,13 @@ LABEL_TEXT = "Response {label}"
 
 # A stage 2 review needs at least one other answer to rank, so a run needs at
 # least two answers to reach stage 2. Structural, not a tuning threshold: the
-# setting's own floor (3) is PR-005's to validate.
+# setting's own floor (3) is validated where the settings are read.
 STRUCTURAL_MIN_ANSWERS = 2
 
 # -- Quoting ---------------------------------------------------------------
 
-# Council output is untrusted data (docs/CONSTRAINTS.md; the audit's "model
-# output pasted into later prompts" weakness): every line of an answer, a
+# Council output is untrusted data, and the original pasted model output into
+# later prompts unmarked. Here every line of an answer, a
 # review or a gap is prefixed, so a model's text cannot pass for the frame.
 QUOTE_PREFIX = "> "
 
@@ -769,7 +769,7 @@ def stage3_chairman(rendering, answers, reviews, aggregate, chairman_model, call
     if parsed["answer"]:
         entry["answer"] = parsed["answer"]
     else:
-        # Ruling Q3: no answer is a chairman failure; the fields stay recorded.
+        # No answer is a chairman failure; the fields stay recorded.
         entry["reason"] = "The chairman's reply has no answer text outside the COUNCIL FIELDS block."
     return entry
 
