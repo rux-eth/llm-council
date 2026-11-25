@@ -834,6 +834,50 @@ class TestEachThresholdMoves(unittest.TestCase):
                 run = make_run(n=n, positions=positions, largest=largest)
                 self.assertEqual(self.agreement(run, medium_agreement=medium), (expected, reason))
 
+    def test_high_threshold_at_four_fifths_is_not_rounded(self):
+        # High share 0.8 = Fraction(4, 5), medium at its default 0.75 = 3/4.
+        # 3 of 4: Fraction(3, 4) < Fraction(4, 5) since 3 * 5 = 15 < 4 * 4 = 16,
+        # so not high; Fraction(3, 4) >= Fraction(3, 4), medium. Rounding the
+        # share to one place would turn 0.75 into 0.8 and give high.
+        # 4 of 5: Fraction(4, 5) >= Fraction(4, 5), at the line, high.
+        cases = [(4, 3, MEDIUM, "at_medium_threshold"), (5, 4, HIGH, "at_high_threshold")]
+        for n, largest, expected, reason in cases:
+            with self.subTest(n=n, largest=largest):
+                run = make_run(n=n, positions=2, largest=largest)
+                self.assertEqual(self.agreement(run, high_agreement=0.8), (expected, reason))
+
+    def test_high_threshold_just_above_five_sevenths_is_not_float_division(self):
+        # The float 0.7142857142857143 is also the float nearest 5 / 7, so
+        # 5 / 7 >= 0.7142857142857143 holds in float. Read as its decimal it is
+        # Fraction(7142857142857143, 10**16), and 7 * 7142857142857143 =
+        # 50000000000000001 > 5 * 10**16 = 50000000000000000, so it is above
+        # Fraction(5, 7): 5 of 7 is not high. Medium at 0.55 = Fraction(11, 20):
+        # Fraction(5, 7) >= Fraction(11, 20) since 5 * 20 = 100 >= 7 * 11 = 77,
+        # so medium.
+        share = 0.7142857142857143
+        self.assertEqual(5 / 7, share)
+        self.assertGreater(fractions.Fraction(repr(share)), fractions.Fraction(5, 7))
+        run = make_run(n=7, positions=2, largest=5)
+        self.assertEqual(self.agreement(run, high_agreement=share, medium_agreement=0.55),
+                         (MEDIUM, "at_medium_threshold"))
+
+    def test_medium_threshold_just_above_five_sevenths_is_not_float_division(self):
+        # The same float as the medium share, read by load_config from its
+        # text; high at its default 1. Fraction(5, 7) < 1, so not high, and
+        # Fraction(5, 7) < Fraction(7142857142857143, 10**16) as worked out
+        # above, so 5 of 7 is low. In float division 5 / 7 equals the share
+        # and would give medium.
+        loaded = config.load_config({"HOME": "/home/example",
+                                     "CLAUDE_PLUGIN_OPTION_CONFIDENCE_MEDIUM_AGREEMENT":
+                                     "0.7142857142857143"})
+        self.assertEqual(loaded.confidence_medium_agreement, 0.7142857142857143)
+        self.assertEqual(loaded.confidence_high_agreement, 1.0)
+        run = make_run(n=7, positions=2, largest=5)
+        self.assertEqual(
+            self.agreement(run, high_agreement=loaded.confidence_high_agreement,
+                           medium_agreement=loaded.confidence_medium_agreement),
+            (LOW, "below_medium_threshold"))
+
     def test_unknown_checker_status_with_a_clean_second_look_is_medium(self):
         # The second look is clean (status ok, no splits), so only the
         # checker's own signal can hold the label at medium.
