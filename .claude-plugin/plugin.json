@@ -41,6 +41,37 @@
       "min": 1,
       "max": 3
     },
+    "confidence_high_agreement": {
+      "type": "number",
+      "title": "High confidence agreement share",
+      "description": "Share of the council's answers that must share one bottom line for a high confidence label. Above 0.5 and at most 1, and not below the medium share. The default 1 means every answer agrees. A best guess that no source has tested.",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 1.0
+    },
+    "confidence_medium_agreement": {
+      "type": "number",
+      "title": "Medium confidence agreement share",
+      "description": "Share of the council's answers that must share one bottom line for a medium confidence label. Above 0.5 and at most 1. The default 0.75 means three of four; two of three is below it. A best guess that no source has tested.",
+      "default": 0.75,
+      "min": 0.5,
+      "max": 1.0
+    },
+    "confidence_ranking_consensus": {
+      "type": "number",
+      "title": "Ranking agreement share",
+      "description": "Share of an answer's reviewers who must rank it first for the rankings to count as agreeing. Above 0.5 and at most 1. The default 0.6666 is just under two thirds, so two of three reviewers pass; 0.6667 would not let two of three through. A best guess that no source has tested.",
+      "default": 0.6666,
+      "min": 0.5,
+      "max": 1.0
+    },
+    "confidence_ranking_min_voters": {
+      "type": "number",
+      "title": "Fewest reviewers for ranking agreement",
+      "description": "The fewest reviewers an answer needs before the rankings can count as agreeing. A whole number of at least 2.",
+      "default": 2,
+      "min": 2
+    },
     "staleness_days": {
       "type": "number",
       "title": "Stale file age (days)",
@@ -136,6 +167,10 @@
         "CLAUDE_PLUGIN_OPTION_CHAIRMAN_MODEL": "${user_config.chairman_model}",
         "CLAUDE_PLUGIN_OPTION_CHECKER_MODEL": "${user_config.checker_model}",
         "CLAUDE_PLUGIN_OPTION_CHECKER_MAX_PASSES": "${user_config.checker_max_passes}",
+        "CLAUDE_PLUGIN_OPTION_CONFIDENCE_HIGH_AGREEMENT": "${user_config.confidence_high_agreement}",
+        "CLAUDE_PLUGIN_OPTION_CONFIDENCE_MEDIUM_AGREEMENT": "${user_config.confidence_medium_agreement}",
+        "CLAUDE_PLUGIN_OPTION_CONFIDENCE_RANKING_CONSENSUS": "${user_config.confidence_ranking_consensus}",
+        "CLAUDE_PLUGIN_OPTION_CONFIDENCE_RANKING_MIN_VOTERS": "${user_config.confidence_ranking_min_voters}",
         "CLAUDE_PLUGIN_OPTION_STALENESS_DAYS": "${user_config.staleness_days}",
         "CLAUDE_PLUGIN_OPTION_PER_RUN_LIMIT_USD": "${user_config.per_run_limit_usd}",
         "CLAUDE_PLUGIN_OPTION_MONTHLY_LIMIT_USD": "${user_config.monthly_limit_usd}",

@@ -43,6 +43,10 @@ EXPECTED_DEFAULTS = {
     "chairman_model": "google/gemini-4-argon",
     "checker_model": "google/gemini-4-argon",  # same as the chairman
     "checker_max_passes": 2,
+    "confidence_high_agreement": 1.0,
+    "confidence_medium_agreement": 0.75,
+    "confidence_ranking_consensus": 0.6666,
+    "confidence_ranking_min_voters": 2,
     "staleness_days": 30,
     "per_run_limit_usd": 2.0,
     "monthly_limit_usd": 20.0,
@@ -64,6 +68,10 @@ OVERRIDES = {
     "chairman_model": ("lab-c/three", "lab-c/three"),
     "checker_model": ("lab-d/four", "lab-d/four"),
     "checker_max_passes": ("3", 3),
+    "confidence_high_agreement": ("0.9", 0.9),
+    "confidence_medium_agreement": ("0.6", 0.6),
+    "confidence_ranking_consensus": ("1", 1.0),
+    "confidence_ranking_min_voters": ("3", 3),
     "staleness_days": ("7", 7),
     "per_run_limit_usd": ("0.75", 0.75),
     "monthly_limit_usd": ("5.5", 5.5),
@@ -261,6 +269,8 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             chairman_model="google/gemini-4-argon",
             checker_model="${user_config.checker_model}",
             checker_max_passes="2", staleness_days="30", per_run_limit_usd="2",
+            confidence_high_agreement="1", confidence_medium_agreement="0.75",
+            confidence_ranking_consensus="0.6666", confidence_ranking_min_voters="2",
             monthly_limit_usd="20", save_runs="true", runs_dir="~/.llm-council/runs",
             min_answers="3", request_timeout_seconds="120", max_output_tokens="8000",
             ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
@@ -503,6 +513,11 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertNotIn("default", options["checker_model"])
         self.assertEqual(options["checker_max_passes"]["default"], 2)
         self.assertEqual(options["checker_max_passes"]["max"], 3)
+        self.assertEqual(options["confidence_high_agreement"]["default"], 1.0)
+        self.assertEqual(options["confidence_medium_agreement"]["default"], 0.75)
+        self.assertEqual(options["confidence_ranking_consensus"]["default"], 0.6666)
+        self.assertEqual(options["confidence_ranking_min_voters"]["default"], 2)
+        self.assertEqual(options["confidence_ranking_min_voters"]["min"], 2)
         self.assertEqual(options["staleness_days"]["default"], 30)
         self.assertEqual(options["per_run_limit_usd"]["default"], 2.0)
         self.assertEqual(options["monthly_limit_usd"]["default"], 20)

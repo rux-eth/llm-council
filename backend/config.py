@@ -83,6 +83,14 @@ SETTINGS = (
     # No default: an unset checker model is the chairman's id.
     Setting("checker_model", KIND_STRING),
     Setting("checker_max_passes", KIND_INTEGER, default=2, minimum=1, maximum=3),
+    # Confidence thresholds: shares of the answers, or of an answer's reviewers,
+    # compared exactly. The high share may not be below the medium share.
+    Setting("confidence_high_agreement", KIND_NUMBER, default=1.0, above=0.5, maximum=1.0),
+    Setting("confidence_medium_agreement", KIND_NUMBER, default=0.75, above=0.5, maximum=1.0),
+    # Just under two thirds: options arrive as decimal text, and 0.6667 would
+    # refuse two of three reviewers.
+    Setting("confidence_ranking_consensus", KIND_NUMBER, default=0.6666, above=0.5, maximum=1.0),
+    Setting("confidence_ranking_min_voters", KIND_INTEGER, default=2, minimum=2),
     Setting("staleness_days", KIND_INTEGER, default=30, minimum=0),
     Setting("per_run_limit_usd", KIND_NUMBER, default=2.0, above=0),
     Setting("monthly_limit_usd", KIND_NUMBER, default=20.0, above=0),
@@ -330,6 +338,13 @@ def load_config(environ):
 
     if values.get("checker_model") is None and "checker_model" in values:
         values["checker_model"] = values.get("chairman_model")
+
+    high, medium = values.get("confidence_high_agreement"), values.get("confidence_medium_agreement")
+    if high is not None and medium is not None and high < medium:
+        problems.append(("confidence_high_agreement", _sentence(
+            "confidence_high_agreement",
+            "is below the setting confidence_medium_agreement; set it to at least that share, "
+            "or lower confidence_medium_agreement")))
 
     models = values.get("council_models")
     answers = values.get("min_answers")

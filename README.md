@@ -12,6 +12,8 @@ A context checker reads each question's context before the council runs, and it 
 
 Cost controls are in `backend/costs.py`: it estimates a run's cost from the context's size and the listed prices, refuses a run above the per-run or monthly limit before any paid call, and records the date and cost of every paid call in a spend ledger even when saving runs is off, though nothing calls it yet. The estimate is a guess and the actual cost can be higher, so also set a credit limit on your OpenRouter key itself, the only cap that holds if something bypasses the plugin.
 
+The confidence label is computed in `backend/confidence.py` as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result and the labels of the supplied sources. The chairman may then lower it by one step but never raise it, and every threshold is a setting whose default is a best guess that no source has tested.
+
 ## Credit
 
 The original LLM Council was written by Andrej Karpathy: https://github.com/karpathy/llm-council
