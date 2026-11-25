@@ -109,6 +109,9 @@ SETTINGS = (
     Setting("estimate_answer_tokens", KIND_INTEGER, default=1500, minimum=1),
     Setting("estimate_reasoning_multiplier", KIND_NUMBER, default=3.0, above=0),
     Setting("estimate_bytes_per_token", KIND_NUMBER, default=4.0, above=0),
+    # The longest text council_details returns, in UTF-16 code units. The
+    # minimum leaves room for the first lines and the sentence a cut adds.
+    Setting("details_max_chars", KIND_INTEGER, default=40000, minimum=2000),
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}

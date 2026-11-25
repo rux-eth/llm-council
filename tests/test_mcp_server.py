@@ -354,7 +354,7 @@ class TestManifest(unittest.TestCase):
             "per_run_limit_usd", "monthly_limit_usd", "save_runs", "runs_dir",
             "min_answers", "request_timeout_seconds", "max_output_tokens",
             "ledger_path", "estimate_answer_tokens", "estimate_reasoning_multiplier",
-            "estimate_bytes_per_token",
+            "estimate_bytes_per_token", "details_max_chars",
         })
         key = options["openrouter_api_key"]
         self.assertEqual(key["type"], "string")
@@ -735,6 +735,7 @@ class TestTools(ServerTestCase):
             "estimate_answer_tokens": None,
             "estimate_reasoning_multiplier": None,
             "estimate_bytes_per_token": None,
+            "details_max_chars": None,
         })
         self.assertEqual(report["sys_executable"], sys.executable)
         self.assertIsInstance(report["sys_version"], str)

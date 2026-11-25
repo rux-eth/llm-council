@@ -152,6 +152,13 @@
       "description": "The cost estimate counts this many bytes of text as one token. It must be greater than 0.",
       "default": 4,
       "min": 0
+    },
+    "details_max_chars": {
+      "type": "number",
+      "title": "Details size limit (characters)",
+      "description": "The longest text the details tool returns about a saved run; a longer one is cut, and single items can be asked for one at a time. A whole number of at least 2000.",
+      "default": 40000,
+      "min": 2000
     }
   },
   "mcpServers": {
@@ -182,7 +189,8 @@
         "CLAUDE_PLUGIN_OPTION_LEDGER_PATH": "${user_config.ledger_path}",
         "CLAUDE_PLUGIN_OPTION_ESTIMATE_ANSWER_TOKENS": "${user_config.estimate_answer_tokens}",
         "CLAUDE_PLUGIN_OPTION_ESTIMATE_REASONING_MULTIPLIER": "${user_config.estimate_reasoning_multiplier}",
-        "CLAUDE_PLUGIN_OPTION_ESTIMATE_BYTES_PER_TOKEN": "${user_config.estimate_bytes_per_token}"
+        "CLAUDE_PLUGIN_OPTION_ESTIMATE_BYTES_PER_TOKEN": "${user_config.estimate_bytes_per_token}",
+        "CLAUDE_PLUGIN_OPTION_DETAILS_MAX_CHARS": "${user_config.details_max_chars}"
       }
     }
   }

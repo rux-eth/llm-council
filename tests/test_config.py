@@ -59,6 +59,7 @@ EXPECTED_DEFAULTS = {
     "estimate_answer_tokens": 1500,
     "estimate_reasoning_multiplier": 3.0,
     "estimate_bytes_per_token": 4.0,
+    "details_max_chars": 40000,
 }
 ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
@@ -84,6 +85,7 @@ OVERRIDES = {
     "estimate_answer_tokens": ("900", 900),
     "estimate_reasoning_multiplier": ("2.5", 2.5),
     "estimate_bytes_per_token": ("3.5", 3.5),
+    "details_max_chars": ("5000", 5000),
 }
 
 # Manifest form of each kind, written by hand from the plugins reference.
@@ -275,6 +277,7 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             min_answers="3", request_timeout_seconds="120", max_output_tokens="8000",
             ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
             estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
+            details_max_chars="40000",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
             with self.subTest(key=key):
@@ -375,6 +378,8 @@ class TestInvalidValues(unittest.TestCase):
             ("estimate_reasoning_multiplier", {"estimate_reasoning_multiplier": "-1"}),
             ("estimate_bytes_per_token", {"estimate_bytes_per_token": "0"}),
             ("estimate_bytes_per_token", {"estimate_bytes_per_token": "inf"}),
+            ("details_max_chars", {"details_max_chars": "1999"}),
+            ("details_max_chars", {"details_max_chars": "40000.5"}),
         ]
         for setting, values in cases:
             with self.subTest(setting=setting, values={k: v[:20] for k, v in values.items()}):
@@ -531,6 +536,8 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["estimate_answer_tokens"]["default"], 1500)
         self.assertEqual(options["estimate_reasoning_multiplier"]["default"], 3)
         self.assertEqual(options["estimate_bytes_per_token"]["default"], 4)
+        self.assertEqual(options["details_max_chars"]["default"], 40000)
+        self.assertEqual(options["details_max_chars"]["min"], 2000)
 
     def test_structure(self):
         manifest = load_manifest()
