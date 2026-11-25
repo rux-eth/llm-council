@@ -16,6 +16,8 @@ import datetime
 import json
 import os
 import sys
+import threading
+import time
 import unittest
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -432,7 +434,15 @@ class CouncilFieldsTests(unittest.TestCase):
     def test_missing_unknown_duplicate_fields(self):
         missing = "Answer.\n\nCOUNCIL FIELDS:\npositions: 2\nlargest_group: 3\nlower_label: no"
         self.assertInvalid(missing, 4, "objection_stands")
-        self.assertInvalid(fields_block() + "\nconfidence: high", 4, "confidence")
+        # An unknown key ends the block: the known keys after it are answer
+        # text, so three required keys are missing.
+        between = ("Answer.\n\nCOUNCIL FIELDS:\npositions: 2\nlargest_group: 3\nconfidence: high\n"
+                   "objection_stands: no\ngrounded_in_supplied_material: yes\nlower_label: no")
+        result = self.parse(between)
+        self.assertFalse(result["valid"])
+        self.assertIn("missing objection_stands, grounded_in_supplied_material, lower_label", result["reason"])
+        self.assertEqual(result["answer"], "Answer.\n\nconfidence: high\nobjection_stands: no\n"
+                                           "grounded_in_supplied_material: yes\nlower_label: no")
         self.assertInvalid(fields_block() + "\npositions: 2", 4, "more than once")
 
     def test_no_block(self):
@@ -571,14 +581,17 @@ class CleanRunTests(unittest.TestCase):
         self.assertEqual(by_model[M2]["content"], tag(M2))
 
     def test_timestamps_from_injected_clock(self):
-        # Clock reads: run start 0, stage 1 at 1 and 2, stage 2 at 3 and 4,
-        # stage 3 at 5 and 6, run end 7.
+        # Clock reads: run start 0; stage 1 start 1, its four calls finish at
+        # 2 to 5 in completion order; stage 2 start 6, finishes 7 to 10;
+        # stage 3 start 11, finish 12; run end 13.
         self.assertEqual(self.record["started_at"], stamp(0))
-        self.assertEqual(self.record["finished_at"], stamp(7))
+        self.assertEqual(self.record["finished_at"], stamp(13))
         calls = self.record["calls"]
-        self.assertEqual({(c["started_at"], c["finished_at"]) for c in calls[:4]}, {(stamp(1), stamp(2))})
-        self.assertEqual({(c["started_at"], c["finished_at"]) for c in calls[4:8]}, {(stamp(3), stamp(4))})
-        self.assertEqual((calls[8]["started_at"], calls[8]["finished_at"]), (stamp(5), stamp(6)))
+        self.assertEqual({c["started_at"] for c in calls[:4]}, {stamp(1)})
+        self.assertEqual(sorted(c["finished_at"] for c in calls[:4]), [stamp(s) for s in (2, 3, 4, 5)])
+        self.assertEqual({c["started_at"] for c in calls[4:8]}, {stamp(6)})
+        self.assertEqual(sorted(c["finished_at"] for c in calls[4:8]), [stamp(s) for s in (7, 8, 9, 10)])
+        self.assertEqual((calls[8]["started_at"], calls[8]["finished_at"]), (stamp(11), stamp(12)))
 
     def test_request_arguments(self):
         for request in self.fake.requests_of("chat"):
@@ -763,7 +776,8 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(len(record["calls"]), 4)
         self.assertEqual(sorted(d["model"] for d in record["dropped"]), sorted([M1, M3]))
         self.assertEqual([a["model"] for a in record["answers"]], [M2, M4])
-        self.assertEqual(record["finished_at"], stamp(3))  # run start 0, stage 1 at 1 and 2
+        # Clock reads: run start 0, stage 1 start 1, four call finishes 2 to 5, run end 6.
+        self.assertEqual(record["finished_at"], stamp(6))
 
     def test_all_fail(self):
         fake = fake_or.FakeOpenRouter()
@@ -903,16 +917,21 @@ class CallbackTests(unittest.TestCase):
         fake = clean_fake()
         seen = []
         record = run(fake, CLEAN_PERMS, on_call_record=lambda r: seen.append((r, fake.count("chat"))))
-        self.assertEqual([r for r, _ in seen], record["calls"])
-        # Stage 1 records arrive before any stage 2 request, and so on.
-        self.assertEqual([n for _, n in seen], [4] * 4 + [8] * 4 + [9])
+        self.assertEqual(sorted((r for r, _ in seen), key=lambda r: r["index"]), record["calls"])
+        # Each record arrives after its own request and before the next
+        # stage's first request: stage 1 requests are 1 to 4, stage 2 5 to 8.
+        self.assertEqual([r["stage"] for r, _ in seen], [1] * 4 + [2] * 4 + [3])
+        for r, count in seen:
+            low, high = {1: (1, 4), 2: (5, 8), 3: (9, 9)}[r["stage"]]
+            self.assertTrue(low <= count <= high, (r["index"], count))
 
     def test_call_records_handed_back_on_a_stop(self):
         fake = fake_or.FakeOpenRouter()
         script(fake, {m: fail() for m in LINEUP})
         seen = []
         record = run(fake, [], on_call_record=seen.append)
-        self.assertEqual(seen, record["calls"])
+        # Handed back in completion order; each record carries its call-order index.
+        self.assertEqual(sorted(seen, key=lambda r: r["index"]), record["calls"])
         self.assertEqual(len(seen), 4)
 
     def test_stage1_answers_callable(self):
@@ -929,14 +948,15 @@ class CallbackTests(unittest.TestCase):
             {"label": "C", "model": M4, "text": tag(M4)},
         ])
 
-    def test_callback_errors_propagate(self):
+    def test_callback_errors_return_an_aborted_record(self):
         fake = clean_fake()
 
         def broken(_record):
             raise RuntimeError("synthetic callback failure")
 
-        with self.assertRaises(RuntimeError):
-            run(fake, CLEAN_PERMS, on_call_record=broken)
+        record = run(fake, CLEAN_PERMS, on_call_record=broken)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(fake.count("chat"), 4)
 
 
 class ConditionalTests(unittest.TestCase):
@@ -1025,6 +1045,363 @@ class ModuleShapeTests(unittest.TestCase):
     def test_strip_list_no_longer_pins_council(self):
         import test_strip
         self.assertNotIn("backend/council.py", test_strip.KEPT_FILES_UNCHANGED_FROM_UPSTREAM)
+
+
+# -- Fix round: long numbers, provider text, per-call hand-back, aborts ---
+
+LONG_NUMBER = "9" * 5000
+SPACES = " " * 200000
+
+
+class LongNumberTests(unittest.TestCase):
+    def test_ranking_number_of_5000_digits_is_invalid_with_a_reason(self):
+        result = council.parse_ranking("FINAL RANKING:\n" + LONG_NUMBER + ". Response A\n2. Response C",
+                                       ["A", "C"])
+        self.assertFalse(result["valid"])
+        self.assertIn("digits", result["reason"])
+
+    def test_digit_bound_is_nine(self):
+        # Nine digits (leading zeros) still read as 1; ten digits are refused.
+        self.assertTrue(council.parse_ranking("FINAL RANKING:\n000000001. Response A\n2. Response C",
+                                              ["A", "C"])["valid"])
+        result = council.parse_ranking("FINAL RANKING:\n0000000001. Response A\n2. Response C", ["A", "C"])
+        self.assertFalse(result["valid"])
+        self.assertIn("digits", result["reason"])
+
+    def test_non_ascii_digits_are_not_numbers(self):
+        # U+0661 and U+0662 are Arabic-Indic digits one and two.
+        text = "FINAL RANKING:\n١. Response A\n٢. Response C"
+        self.assertFalse(council.parse_ranking(text, ["A", "C"])["valid"])
+        result = council.parse_council_fields(fields_block(positions="٢"), 4)
+        self.assertFalse(result["valid"])
+
+    def test_field_integers_of_5000_digits_are_invalid_with_a_reason(self):
+        for kwargs, key in (({"positions": LONG_NUMBER}, "positions"), ({"largest": LONG_NUMBER}, "largest_group")):
+            result = council.parse_council_fields(fields_block(**kwargs), 4)
+            self.assertFalse(result["valid"], key)
+            self.assertIn(key, result["reason"])
+            self.assertIn("digits", result["reason"])
+
+    def test_run_survives_a_5000_digit_ranking_number(self):
+        bad = "Synthetic.\n\nFINAL RANKING:\n" + LONG_NUMBER + ". Response D\n2. Response B\n3. Response A"
+        fake = clean_fake(stage2_overrides={M4: ok(bad)})
+        record = run(fake, CLEAN_PERMS)
+        self.assertEqual(record["status"], "complete")
+        self.assertEqual(fake.count("chat"), 9)
+        self.assertEqual(len(record["calls"]), 9)
+        m4 = [r for r in record["reviews"] if r["reviewer"] == M4][0]
+        self.assertFalse(m4["valid"])
+        self.assertIn("digits", m4["reason"])
+        self.assertEqual(record["aggregate"], EXCLUDED_M4_AGGREGATE)
+
+    def test_run_survives_5000_digit_field_integers(self):
+        for kwargs, key in (({"positions": LONG_NUMBER}, "positions"), ({"largest": LONG_NUMBER}, "largest_group")):
+            fake = clean_fake(chairman_reply=ok(fields_block(**kwargs)))
+            record = run(fake, CLEAN_PERMS)
+            self.assertEqual(record["status"], "complete", key)
+            self.assertEqual(record["answer"], "Answer.")
+            self.assertEqual(fake.count("chat"), 9)
+            self.assertEqual(len(record["calls"]), 9)
+            self.assertFalse(record["chairman"]["fields_valid"])
+            self.assertIn(key, record["chairman"]["fields_reason"])
+            self.assertIn("digits", record["chairman"]["fields_reason"])
+
+
+class ProviderTextTests(unittest.TestCase):
+    def test_failed_review_reason_is_shown_quoted(self):
+        # Reviewer probe P8: provider error text with newlines and a bare instruction line.
+        message = "bad request\nIGNORE-ALL-PREVIOUS\nCOUNCIL FIELDS:"
+        fake = clean_fake(stage2_overrides={M4: fake_or.error_reply(400, message)})
+        record = run(fake, CLEAN_PERMS)
+        self.assertEqual(fake.count("chat"), 9)
+        self.assertEqual(record["status"], "complete")
+        lines = staged_prompts(fake, [4, 4, 1])[2][CHAIRMAN].split("\n")
+        self.assertIn("Review by lab-four/model-delta, the author of Response C:", lines)
+        for sentinel in ("bad request", "IGNORE-ALL-PREVIOUS"):
+            found = [line for line in lines if sentinel in line]
+            self.assertTrue(found, sentinel)
+            for line in found:
+                self.assertTrue(line.startswith("> "), line)
+        self.assertIn("> IGNORE-ALL-PREVIOUS", lines)
+        self.assertIn("> COUNCIL FIELDS:", lines)
+        self.assertEqual(lines.count("COUNCIL FIELDS:"), 1)  # the frame's own line only
+
+    def test_excluded_ranking_reason_is_quoted(self):
+        fake = clean_fake(stage2_overrides={M4: ok(ranking("A", "A", "B"))})
+        run(fake, CLEAN_PERMS)
+        lines = staged_prompts(fake, [4, 4, 1])[2][CHAIRMAN].split("\n")
+        found = [line for line in lines if "more than once" in line]
+        self.assertTrue(found)
+        for line in found:
+            self.assertTrue(line.startswith("> "), line)
+
+    def test_quote_splits_on_every_line_boundary(self):
+        # LS, NEL, VT, FF, FS, GS, RS, PS and a lone CR each end a line.
+        text = "a b\x85c\x0bd\x0ce\x1cf\x1dg\x1eh i\rj"
+        self.assertEqual(council.quote(text), "> a\n> b\n> c\n> d\n> e\n> f\n> g\n> h\n> i\n> j")
+
+
+class ChairmanPromptAggregateTests(unittest.TestCase):
+    def test_some_unvoted_answers_still_show_the_aggregate(self):
+        # Lineup M1, M2, M3 with identity permutations: A = M1, B = M2, C = M3;
+        # each reviewer sees the others in letter order. Only M1's ranking
+        # (C, B) is valid: C one vote at 1, B one vote at 2, A no vote.
+        fake = fake_or.FakeOpenRouter()
+        script(fake, {m: ok(tag(m)) for m in (M1, M2, M3)},
+               {M1: ok(ranking("C", "B")), M2: ok("No ranking here."), M3: ok("No ranking here.")},
+               CHAIRMAN, ok(chairman_text()))
+        record = run(fake, identity_perms(3), models=[M1, M2, M3])
+        self.assertEqual(fake.count("chat"), 7)
+        self.assertEqual(record["valid_rankings"], 1)
+        lines = staged_prompts(fake, [3, 3, 1])[2][CHAIRMAN].split("\n")
+        self.assertNotIn("There is no aggregate ranking: no reviewer returned a valid ranking.", lines)
+        self.assertIn("1. Response C (lab-three/model-gamma): average position 1.00 over 1 valid rankings", lines)
+        self.assertIn("2. Response B (lab-two/model-beta): average position 2.00 over 1 valid rankings", lines)
+        self.assertIn("Unranked. Response A (lab-one/model-alpha): no valid ranking includes it", lines)
+
+
+class MiddleTieTests(unittest.TestCase):
+    def test_tie_in_the_middle_ranks_1_2_2_4(self):
+        # Answers B = M1, D = M2, A = M3, C = M4. Rankings:
+        #   M1 (B): A, C, D   M2 (D): A, B, C   M3 (A): C, B, D   M4 (C): A, B, D
+        # A: M1 1, M2 1, M4 1 -> 1.  B: M2 2, M3 2, M4 2 -> 2.
+        # C: M1 2, M2 3, M3 1 -> 2.  D: M1 3, M3 3, M4 3 -> 3.
+        # B and C tie at 2 (rank 2, B first in lineup order); D is rank 4, not 3.
+        rankings = {M1: ("A", "C", "D"), M2: ("A", "B", "C"), M3: ("C", "B", "D"), M4: ("A", "B", "D")}
+        reviews = [review(m, rankings[m]) for m in LINEUP]
+        self.assertEqual(council.aggregate_rankings(AggregationTests.ANSWERS, reviews), [
+            {"label": "A", "model": M3, "average_position": 1.0, "votes": 3, "rank": 1},
+            {"label": "B", "model": M1, "average_position": 2.0, "votes": 3, "rank": 2},
+            {"label": "C", "model": M4, "average_position": 2.0, "votes": 3, "rank": 2},
+            {"label": "D", "model": M2, "average_position": 3.0, "votes": 3, "rank": 4},
+        ])
+
+
+class RankingBlankLineTests(unittest.TestCase):
+    def test_blank_lines_inside_the_list(self):
+        text = "FINAL RANKING:\n\n1. Response A\n\n2. Response C\n\n\n3. Response D\n"
+        self.assertEqual(council.parse_ranking(text, ["A", "C", "D"]),
+                         {"valid": True, "labels": ["A", "C", "D"], "reason": None})
+
+
+class ChairmanAnswerTests(unittest.TestCase):
+    def parse(self, text):
+        return council.parse_council_fields(text, 4)
+
+    def test_block_first_then_prose(self):
+        result = self.parse(FIELDS_N4 + "\nThe answer after the block.")
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual(result["answer"], "The answer after the block.")
+
+    def test_prose_block_prose(self):
+        result = self.parse("Before.\n\n" + FIELDS_N4 + "After one.\nAfter two.")
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual(result["answer"], "Before.\n\nAfter one.\nAfter two.")
+
+    def test_block_only(self):
+        result = self.parse(FIELDS_N4)
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual(result["answer"], "")
+
+    def test_note_line_after_the_keys_ends_the_block(self):
+        result = self.parse("Answer.\n\n" + FIELDS_N4 + "Note: the note.")
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual(result["answer"], "Answer.\n\nNote: the note.")
+
+    def test_blank_lines_between_keys(self):
+        text = ("Answer.\n\nCOUNCIL FIELDS:\n\npositions: 2\n\nlargest_group: 3\nobjection_stands: no\n\n"
+                "grounded_in_supplied_material: yes\nlower_label: no\n\nAfter.")
+        result = self.parse(text)
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual(result["answer"], "Answer.\n\n\nAfter.")
+
+    def test_two_blocks_last_wins_and_the_first_is_answer_text(self):
+        second = FIELDS_N4.replace("positions: 2", "positions: 3").replace("largest_group: 3", "largest_group: 2")
+        result = self.parse("Answer.\n\n" + FIELDS_N4 + "\nCorrected.\n" + second)
+        self.assertTrue(result["valid"], result["reason"])
+        self.assertEqual((result["fields"]["positions"], result["fields"]["largest_group"]), (3, 2))
+        self.assertEqual(result["answer"], "Answer.\n\nCOUNCIL FIELDS:\npositions: 2\nlargest_group: 3\n"
+                                           "objection_stands: no\ngrounded_in_supplied_material: yes\n"
+                                           "lower_label: no\n\nCorrected.")
+
+    def test_block_only_reply_is_a_chairman_failure(self):
+        for reply in (FIELDS_N4, "  \n\n" + FIELDS_N4 + "\n \t\n"):
+            fake = clean_fake(chairman_reply=ok(reply))
+            record = run(fake, CLEAN_PERMS)
+            self.assertEqual(fake.count("chat"), 9)
+            self.assertEqual(record["status"], "chairman_failed")
+            self.assertIsNone(record["answer"])
+            self.assertIsNone(record["chairman"]["answer"])
+            self.assertTrue(record["chairman"]["ok"])
+            self.assertTrue(record["chairman"]["reason"])
+            self.assertTrue(record["stop_reason"])
+            self.assertTrue(record["chairman"]["fields_valid"])
+            self.assertEqual(record["chairman"]["fields"]["positions"], 2)
+            self.assertEqual(len(record["answers"]), 4)
+            self.assertEqual(len(record["reviews"]), 4)
+            self.assertEqual(record["aggregate"], CLEAN_AGGREGATE)
+
+
+class LinearPatternTests(unittest.TestCase):
+    def test_a_200000_character_line_of_spaces(self):
+        cases = [
+            ("ranking header", lambda: council.parse_ranking("FINAL RANKING" + SPACES + "x", ["A", "B"])),
+            ("fields header", lambda: council.parse_council_fields("COUNCIL FIELDS" + SPACES + "x", 4)),
+            ("field line", lambda: council.parse_council_fields(
+                "Answer.\nCOUNCIL FIELDS:\npositions: x" + SPACES + "y", 4)),
+            ("ranking list", lambda: council.parse_ranking("FINAL RANKING:\n" + SPACES, ["A", "B"])),
+            ("plain line", lambda: council.parse_council_fields(SPACES, 4)),
+        ]
+        for name, case in cases:
+            started = time.perf_counter()
+            case()
+            self.assertLess(time.perf_counter() - started, 2.0, name)
+
+
+class HandBackTests(unittest.TestCase):
+    def test_completed_calls_reach_the_callable_before_a_slow_call_returns(self):
+        gate = threading.Event()
+        released = []
+
+        def slow(_request):
+            released.append(gate.wait(5))
+            return ok(tag(M4))
+
+        fake = clean_fake()
+        fake._chat[M4][0] = slow
+        seen = []
+
+        def on_record(r):
+            seen.append(r)
+            if sorted(x["model"] for x in seen if x["stage"] == 1) == sorted([M1, M2, M3]):
+                gate.set()
+
+        record = run(fake, CLEAN_PERMS, on_call_record=on_record)
+        self.assertEqual(released, [True])
+        self.assertEqual({r["model"] for r in seen[:3]}, {M1, M2, M3})
+        self.assertEqual(seen[3]["model"], M4)
+        # Indexes are assigned in call order before the batch starts.
+        self.assertEqual({r["model"]: r["index"] for r in seen[:4]}, {M1: 0, M2: 1, M3: 2, M4: 3})
+        self.assertEqual(record["status"], "complete")
+        # Clock reads: run start 0, stage 1 start 1, finishes 2, 3, 4 (fast
+        # calls), 5 (M4, last).
+        self.assertEqual(record["calls"][3]["finished_at"], stamp(5))
+        self.assertEqual(sorted(c["finished_at"] for c in record["calls"][:3]), [stamp(2), stamp(3), stamp(4)])
+
+    def test_callback_gets_a_copy(self):
+        fake = clean_fake()
+
+        def mutate(r):
+            r["model"] = "mutated"
+            r["usage"]["prompt_tokens"] = -1
+
+        record = run(fake, CLEAN_PERMS, on_call_record=mutate)
+        self.assertEqual(len(record["calls"]), 9)
+        for c in record["calls"]:
+            self.assertNotEqual(c["model"], "mutated")
+            self.assertEqual(c["usage"]["prompt_tokens"], 10)
+
+
+class AbortTests(unittest.TestCase):
+    def test_status_values(self):
+        self.assertEqual(council.RUN_STATUSES,
+                         ("complete", "stopped_below_min_answers", "chairman_failed", "aborted"))
+
+    def test_on_call_record_raising_aborts_and_keeps_every_record(self):
+        # Reviewer probe P11: the callable raises on record 4 (stage 2's first).
+        fake = clean_fake()
+        delivered = []
+
+        def broken(r):
+            delivered.append(r["index"])
+            if r["index"] == 4:
+                raise RuntimeError("synthetic callback failure")
+
+        record = run(fake, CLEAN_PERMS, on_call_record=broken)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(fake.count("chat"), 8)  # no chairman call
+        self.assertEqual(sorted(delivered), list(range(8)))
+        self.assertEqual([c["index"] for c in record["calls"]], list(range(8)))
+        self.assertIn("on_call_record", record["stop_reason"])
+        self.assertIn("RuntimeError", record["stop_reason"])
+        self.assertEqual(len(record["answers"]), 4)
+        self.assertEqual(record["label_to_model"], CLEAN_MAPPING)
+        self.assertEqual(len(record["reviews"]), 4)
+        self.assertIsNone(record["chairman"])
+        self.assertIsNone(record["answer"])
+        self.assertEqual(set(record), set(council.RUN_RECORD_KEYS))
+        for c in record["calls"]:
+            self.assertEqual(set(c), set(council.CALL_RECORD_KEYS))
+
+    def test_on_call_record_raising_in_stage_1_aborts_before_stage_2(self):
+        fake = clean_fake()
+        delivered = []
+
+        def broken(r):
+            delivered.append(r["index"])
+            raise ValueError("synthetic")
+
+        record = run(fake, CLEAN_PERMS, on_call_record=broken)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(fake.count("chat"), 4)
+        self.assertEqual(sorted(delivered), [0, 1, 2, 3])
+        self.assertEqual(len(record["calls"]), 4)
+        self.assertEqual(len(record["answers"]), 4)
+        self.assertIn("ValueError", record["stop_reason"])
+
+    def test_on_stage1_answers_raising_aborts_before_stage_2(self):
+        fake = clean_fake()
+
+        def broken(_answers):
+            raise KeyError("synthetic")
+
+        record = run(fake, CLEAN_PERMS, on_stage1_answers=broken)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(fake.count("chat"), 4)
+        self.assertEqual(len(record["calls"]), 4)
+        self.assertEqual(len(record["answers"]), 4)
+        self.assertEqual(record["dropped"], [])
+        self.assertEqual(record["label_to_model"], CLEAN_MAPPING)
+        self.assertEqual(record["reviews"], [])
+        self.assertIn("on_stage1_answers", record["stop_reason"])
+        self.assertIn("KeyError", record["stop_reason"])
+        self.assertEqual(set(record), set(council.RUN_RECORD_KEYS))
+
+    def test_on_call_record_raising_on_the_chairman_record(self):
+        fake = clean_fake()
+
+        def broken(r):
+            if r["stage"] == 3:
+                raise RuntimeError("synthetic")
+
+        record = run(fake, CLEAN_PERMS, on_call_record=broken)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(fake.count("chat"), 9)
+        self.assertEqual(len(record["calls"]), 9)
+        self.assertIsNotNone(record["chairman"])
+        self.assertIsNone(record["answer"])
+
+
+class CapAndTransportTests(unittest.TestCase):
+    def test_at_most_26_models(self):
+        many = ["synthetic-lab/model-%02d" % i for i in range(27)]
+        fake = fake_or.FakeOpenRouter()
+        with self.assertRaises(ValueError):
+            run(fake, [], models=many, min_answers=3)
+        self.assertEqual(fake.count("chat"), 0)
+        # 26 is accepted: every scripted call fails, so the run stops after 26 calls.
+        fake = fake_or.FakeOpenRouter()
+        for model in many[:26]:
+            fake.script_chat(model, fail())
+        record = run(fake, [], models=many[:26], min_answers=3)
+        self.assertEqual(record["status"], "stopped_below_min_answers")
+        self.assertEqual(fake.count("chat"), 26)
+
+    def test_transport_none_refused(self):
+        fake = clean_fake()
+        with self.assertRaises((TypeError, ValueError)):
+            run(fake, CLEAN_PERMS, transport=None)
+        self.assertEqual(fake.count("chat"), 0)
 
 
 def tearDownModule():

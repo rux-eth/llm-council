@@ -23,9 +23,10 @@ A run (`run_council`):
    is parsed and bounded here. Applying the lowering request is PR-009's.
 
 No retries: each model is called at most once per stage. Every call leaves a
-record, failed or not, with its cost (None when unknown, never 0). The run
-returns one JSON-ready record; an early stop is a returned value, not an
-exception.
+record, failed or not, with its cost (None when unknown, never 0), handed to
+the caller's callable as that call completes. The run returns one JSON-ready
+record; an early stop, including a callable that raises, is a returned value,
+not an exception.
 
 Text from council models is untrusted data. It is quoted line by line when it
 goes into a later prompt, and it is only ever read by the two parsers below,
@@ -55,6 +56,9 @@ ROLE_CHAIRMAN = "chairman"
 STATUS_COMPLETE = "complete"
 STATUS_STOPPED = "stopped_below_min_answers"
 STATUS_CHAIRMAN_FAILED = "chairman_failed"
+# A callable given to run_council raised; the run made no further paid call.
+STATUS_ABORTED = "aborted"
+RUN_STATUSES = (STATUS_COMPLETE, STATUS_STOPPED, STATUS_CHAIRMAN_FAILED, STATUS_ABORTED)
 
 # OpenRouter's finish_reason for an answer cut off at the output cap.
 FINISH_REASON_LENGTH = "length"
@@ -195,8 +199,11 @@ MAPPING_LINE = LABEL_TEXT + " was written by {model}."
 STAGE3_ANSWER_BLOCK = MAPPING_LINE + "\n{quoted}"
 STAGE3_REVIEW_HEADING = "Review by {model}, the author of " + LABEL_TEXT + ":"
 STAGE3_REVIEW_COUNTED = "Its ranking counts toward the aggregate."
-STAGE3_REVIEW_EXCLUDED = "Its ranking was excluded from the aggregate: {reason}"
-STAGE3_REVIEW_MISSING = "No review is available: {reason}"
+# Reasons can hold provider text (an OpenRouter error message), so they are
+# quoted like any other untrusted text.
+STAGE3_REVIEW_EXCLUDED = "Its ranking was excluded from the aggregate, for this reason:"
+STAGE3_REVIEW_MISSING = "No review is available, for this reason:"
+STAGE3_REVIEW_TEXT = "The review:"
 AGGREGATE_HEADING = (
     "AGGREGATE RANKING (mean position over the valid rankings that include each "
     "response; lower is better; each response is ranked only by the other members):"
@@ -249,19 +256,32 @@ Positions count as distinct only when they are mutually incompatible, not merely
 
 # -- The ranking grammar (D4) ---------------------------------------------
 
+# Numbers in model text (ranking entries, the integer fields) are ASCII digits
+# only, and at most this many: no valid value needs more than two (the label
+# alphabet has 26 letters), and the bound keeps int() far below the int-string
+# limit of newer Pythons (4300 digits), so a long number is refused with a
+# reason instead of raising. Structural, not a tuning threshold.
+MAX_NUMBER_DIGITS = 9
+
 # A header line holds only the header: optional '#', '*' or spaces, the two
-# words in any case, an optional colon, optional '*' or spaces.
-RANKING_HEADER = re.compile(r"[ \t#*]*final[ \t]+ranking[ \t*]*:?[ \t*]*", re.IGNORECASE)
+# words in any case, an optional colon, optional '*' or spaces. (The colon
+# group keeps the two runs of '*' or spaces from splitting one run, which
+# would backtrack quadratically on a long line.)
+RANKING_HEADER = re.compile(r"[ \t#*]*final[ \t]+ranking[ \t*]*(?::[ \t*]*)?", re.IGNORECASE)
 # An entry: optional '*' or spaces, a number, '.' or ')', then the rest.
-RANKING_ENTRY_LINE = re.compile(r"[ \t*]*(\d+)[.)](.*)")
+RANKING_ENTRY_LINE = re.compile(r"[ \t*]*([0-9]+)[.)](.*)")
 # A label: "Response" and one capital letter, on word boundaries, so
 # "Response Quality" names no label.
 RANKING_LABEL = re.compile(r"\bResponse[ \t]+([A-Z])\b")
 
 # -- The chairman's fields (D8) -------------------------------------------
 
-FIELDS_HEADER = re.compile(r"[ \t#*]*council[ \t]+fields[ \t*]*:?[ \t*]*", re.IGNORECASE)
-FIELD_LINE = re.compile(r"[ \t*-]*([A-Za-z_]+)[ \t*]*:[ \t*]*(.*?)[ \t*]*")
+FIELDS_HEADER = re.compile(r"[ \t#*]*council[ \t]+fields[ \t*]*(?::[ \t*]*)?", re.IGNORECASE)
+# A field line: optional '*', '-' or spaces, a key, a colon, the value. The
+# value's surrounding '*' and spaces are stripped after the match, not by the
+# pattern, so a long run of spaces is read in linear time.
+FIELD_LINE = re.compile(r"[ \t*-]*([A-Za-z_]+)[ \t*]*:(.*)")
+FIELD_VALUE_STRIP = " \t*"
 FIELD_INTEGER = re.compile(r"[0-9]+")
 FIELD_POSITIONS = "positions"
 FIELD_LARGEST_GROUP = "largest_group"
@@ -299,8 +319,12 @@ def _failure_reason(result):
 class Caller(object):
     """Makes the paid calls of one run and keeps one record per call.
 
-    Records are handed to `on_call_record` (when given) as each batch returns,
-    before the next stage starts. The key is held here and never recorded.
+    Each record is handed to `on_call_record` (when given) as its call
+    completes, as a copy, with an index assigned in call order before the
+    batch starts. If `on_call_record` raises, the remaining records are still
+    handed to it and the failure is kept in `callback_failures` (callable
+    name, record index, exception type) for the run to stop on. The key is
+    held here and never recorded.
     """
 
     def __init__(self, *, api_key, timeout, max_output_tokens, transport, clock,
@@ -312,51 +336,68 @@ class Caller(object):
         self._clock = clock
         self._on_call_record = on_call_record
         self.records = []
+        self.callback_failures = []
 
     def __repr__(self):
         return "Caller(%d calls recorded)" % len(self.records)
 
     def batch(self, stage, role, calls):
-        """Run `calls` (ChatCall items) in parallel; returns (record, result) pairs in order."""
+        """Run `calls` (ChatCall items) in parallel; returns (record, result) pairs in call order."""
         started = _timestamp(self._clock)
-        results = openrouter.chat_completions_batch(
-            calls,
-            api_key=self._api_key,
-            timeout=self._timeout,
-            max_output_tokens=self._max_output_tokens,
-            transport=self._transport,
-        )
-        finished = _timestamp(self._clock)
-        if len(results) != len(calls):
-            raise RuntimeError("The client returned %d results for %d calls." % (len(results), len(calls)))
-        pairs = []
+        base = len(self.records)
+        pairs = [None] * len(calls)
+
+        # Called by the client from this thread as each call completes.
         # Results are matched to calls by position, never by model id.
-        for call, result in zip(calls, results):
-            data = result.as_dict()
-            record = {
-                "index": len(self.records),
-                "stage": stage,
-                "role": role,
-                "model": call.model,
-                "ok": data["ok"],
-                "content": data["content"],
-                "finish_reason": data["finish_reason"],
-                "truncated": data["finish_reason"] == FINISH_REASON_LENGTH,
-                "usage": data["usage"],
-                "cost": data["cost"],
-                "cost_known": data["cost"] is not None,
-                "reasoning_details": data["reasoning_details"],
-                "failure": data["failure"],
-                "reason": None if result.ok else _failure_reason(result),
-                "started_at": started,
-                "finished_at": finished,
-            }
-            self.records.append(record)
-            pairs.append((record, result))
-        if self._on_call_record is not None:
-            for record, _ in pairs:
-                self._on_call_record(copy.deepcopy(record))
+        def completed(position, result):
+            record = self._record(base + position, stage, role, calls[position], result, started)
+            pairs[position] = (record, result)
+            self._hand_back(record)
+
+        try:
+            results = openrouter.chat_completions_batch(
+                calls,
+                api_key=self._api_key,
+                timeout=self._timeout,
+                max_output_tokens=self._max_output_tokens,
+                transport=self._transport,
+                on_result=completed,
+            )
+        finally:
+            self.records.extend(pair[0] for pair in pairs if pair is not None)
+        if len(results) != len(calls) or any(pair is None for pair in pairs):
+            raise RuntimeError("The client returned %d results for %d calls." % (len(results), len(calls)))
         return pairs
+
+    def _record(self, index, stage, role, call, result, started):
+        data = result.as_dict()
+        return {
+            "index": index,
+            "stage": stage,
+            "role": role,
+            "model": call.model,
+            "ok": data["ok"],
+            "content": data["content"],
+            "finish_reason": data["finish_reason"],
+            "truncated": data["finish_reason"] == FINISH_REASON_LENGTH,
+            "usage": data["usage"],
+            "cost": data["cost"],
+            "cost_known": data["cost"] is not None,
+            "reasoning_details": data["reasoning_details"],
+            "failure": data["failure"],
+            "reason": None if result.ok else _failure_reason(result),
+            "started_at": started,
+            "finished_at": _timestamp(self._clock),
+        }
+
+    def _hand_back(self, record):
+        if self._on_call_record is None:
+            return
+        try:
+            self._on_call_record(copy.deepcopy(record))
+        except Exception as exc:
+            # Not swallowed: the run stops on it and names it in its record.
+            self.callback_failures.append(("on_call_record", record["index"], type(exc).__name__))
 
 
 # -- Stage 1 ---------------------------------------------------------------
@@ -463,9 +504,13 @@ def parse_ranking(text, expected_labels):
         entry = RANKING_ENTRY_LINE.fullmatch(line)
         if entry is None:
             break
-        number = int(entry.group(1))
-        found = RANKING_LABEL.findall(entry.group(2))
+        digits = entry.group(1)
         position = len(labels) + 1
+        if len(digits) > MAX_NUMBER_DIGITS:
+            return _ranking(False, labels, "Entry %d of the ranking has a number of more than %d digits."
+                            % (position, MAX_NUMBER_DIGITS))
+        number = int(digits)
+        found = RANKING_LABEL.findall(entry.group(2))
         if number != position:
             return _ranking(False, labels, "Entry %d of the ranking is numbered %d; entries must be "
                                            "numbered 1, 2, 3 in order." % (position, number))
@@ -573,9 +618,11 @@ def aggregate_rankings(answers, reviews):
 def _review_text(review):
     heading = STAGE3_REVIEW_HEADING.format(model=review["reviewer"], label=review["reviewer_label"])
     if review["raw_text"] is None:
-        return heading + "\n" + STAGE3_REVIEW_MISSING.format(reason=review["reason"])
-    note = STAGE3_REVIEW_COUNTED if review["valid"] else STAGE3_REVIEW_EXCLUDED.format(reason=review["reason"])
-    return heading + "\n" + note + "\n" + quote(review["raw_text"])
+        return "\n".join((heading, STAGE3_REVIEW_MISSING, quote(review["reason"])))
+    if review["valid"]:
+        return "\n".join((heading, STAGE3_REVIEW_COUNTED, quote(review["raw_text"])))
+    return "\n".join((heading, STAGE3_REVIEW_EXCLUDED, quote(review["reason"]),
+                      STAGE3_REVIEW_TEXT, quote(review["raw_text"])))
 
 
 def _aggregate_text(aggregate):
@@ -617,30 +664,38 @@ def _fields(valid, fields, reason, answer):
 def parse_council_fields(text, answer_count):
     """Read the last COUNCIL FIELDS block of the chairman's text.
 
-    Returns {"valid", "fields", "reason", "answer"}; `answer` is the text
-    before the last block (the whole text when there is none). Bounds, with N
-    = `answer_count`: positions 1..N; largest_group from ceil(N / positions)
+    The block is the last COUNCIL FIELDS header line plus the lines directly
+    after it that carry one of the known keys (blank lines between them
+    allowed); the first other line ends it. Every other line of the text,
+    before or after the block, is the answer, in its original order.
+
+    Returns {"valid", "fields", "reason", "answer"}; `answer` is stripped and
+    may be empty (the whole text when there is no block). Bounds, with N =
+    `answer_count`: positions 1..N; largest_group from ceil(N / positions)
     to N - positions + 1; yes/no fields; lower_reason required with yes.
     """
     lines = text.splitlines()
     headers = [i for i, line in enumerate(lines) if FIELDS_HEADER.fullmatch(line)]
     if not headers:
         return _fields(False, None, "The chairman's answer has no COUNCIL FIELDS block.", text.strip())
-    start = headers[-1]
-    answer = "\n".join(lines[:start]).strip()
-    raw = {}
-    for line in lines[start + 1:]:
+    start = end = headers[-1]
+    raw, repeated = {}, []
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
         if not line.strip():
             continue
         match = FIELD_LINE.fullmatch(line)
-        if match is None:
-            break
-        key, value = match.group(1).lower(), match.group(2).strip()
+        key = match.group(1).lower() if match is not None else None
         if key not in KNOWN_FIELDS:
-            return _fields(False, None, "The COUNCIL FIELDS block has an unknown field, %s." % key, answer)
+            break
         if key in raw:
-            return _fields(False, None, "The COUNCIL FIELDS block lists %s more than once." % key, answer)
-        raw[key] = value
+            repeated.append(key)
+        else:
+            raw[key] = match.group(2).strip(FIELD_VALUE_STRIP).strip()
+        end = index
+    answer = "\n".join(lines[:start] + lines[end + 1:]).strip()
+    if repeated:
+        return _fields(False, None, "The COUNCIL FIELDS block lists %s more than once." % repeated[0], answer)
     missing = [key for key in REQUIRED_FIELDS if key not in raw]
     if missing:
         return _fields(False, None, "The COUNCIL FIELDS block is missing %s." % ", ".join(missing), answer)
@@ -649,6 +704,8 @@ def parse_council_fields(text, answer_count):
         value = raw[key]
         if not FIELD_INTEGER.fullmatch(value):
             raise _FieldError("%s must be a whole number, not %r." % (key, value))
+        if len(value) > MAX_NUMBER_DIGITS:
+            raise _FieldError("%s has more than %d digits." % (key, MAX_NUMBER_DIGITS))
         number = int(value)
         if not low <= number <= high:
             raise _FieldError("%s is %d; it must be from %d to %d." % (key, number, low, high))
@@ -706,14 +763,33 @@ def stage3_chairman(rendering, answers, reviews, aggregate, chairman_model, call
         entry["reason"] = "The chairman's call failed: %s" % _failure_reason(result)
         return entry
     parsed = parse_council_fields(result.content, len(answers))
-    entry["answer"] = parsed["answer"]
     entry["fields"] = parsed["fields"]
     entry["fields_valid"] = parsed["valid"]
     entry["fields_reason"] = parsed["reason"]
+    if parsed["answer"]:
+        entry["answer"] = parsed["answer"]
+    else:
+        # Ruling Q3: no answer is a chairman failure; the fields stay recorded.
+        entry["reason"] = "The chairman's reply has no answer text outside the COUNCIL FIELDS block."
     return entry
 
 
 # -- The run ---------------------------------------------------------------
+
+def _aborted(record, caller, clock):
+    """Stop the run on the first callable failure; returns the record so far."""
+    name, index, kind = caller.callback_failures[0]
+    where = "" if index is None else " on the record of call %d" % index
+    more = len(caller.callback_failures) - 1
+    others = "" if not more else " (and %d more callable failures)" % more
+    record["status"] = STATUS_ABORTED
+    record["stop_reason"] = (
+        "The run was aborted because %s raised %s%s%s; no further paid call was made, and "
+        "everything gathered so far is kept." % (name, kind, where, others)
+    )
+    record["finished_at"] = _timestamp(clock)
+    return copy.deepcopy(record)
+
 
 def _check_gaps(unresolved_gaps):
     if unresolved_gaps is None:
@@ -733,7 +809,7 @@ def _check_gaps(unresolved_gaps):
     return gaps
 
 
-def _check_arguments(rendering, council_models, chairman_model, min_answers, rng, clock):
+def _check_arguments(rendering, council_models, chairman_model, min_answers, transport, rng, clock):
     if not isinstance(rendering, str):
         raise TypeError("rendering must be the package's rendering string, not %s." % type(rendering).__name__)
     if not rendering.strip():
@@ -756,6 +832,8 @@ def _check_arguments(rendering, council_models, chairman_model, min_answers, rng
     if not STRUCTURAL_MIN_ANSWERS <= min_answers <= len(models):
         raise ValueError("min_answers must be from %d to the number of council models (%d)."
                          % (STRUCTURAL_MIN_ANSWERS, len(models)))
+    if not callable(getattr(transport, "send", None)):
+        raise TypeError("transport must have a send method, like openrouter.UrllibTransport.")
     if not callable(getattr(rng, "shuffle", None)):
         raise TypeError("rng must have a shuffle method, like random.Random.")
     if not callable(clock):
@@ -788,10 +866,18 @@ def run_council(
     `needed` and an optional string `why`; when given, the stage 1 and
     chairman prompts ask for a conditional answer. `on_stage1_answers`
     receives [{"label", "model", "text"}] after stage 1, before stage 2 (not
-    called when the run stops). `on_call_record` receives each call record as
-    its batch returns. Exceptions from either callable propagate.
+    called when the run stops). `on_call_record` receives a copy of each call
+    record as that call completes, in completion order, from this thread.
+
+    `status` is one of RUN_STATUSES: "complete"; "stopped_below_min_answers";
+    "chairman_failed" (the chairman's call failed, or its reply has no answer
+    outside the COUNCIL FIELDS block); "aborted" (a callable raised). When a
+    callable raises, the remaining records of that stage are still handed to
+    `on_call_record`, no further paid call is made, and the record returned
+    holds everything gathered so far, with a `stop_reason` that names the
+    callable and the exception type; nothing is raised.
     """
-    models = _check_arguments(rendering, council_models, chairman_model, min_answers, rng, clock)
+    models = _check_arguments(rendering, council_models, chairman_model, min_answers, transport, rng, clock)
     gaps = _check_gaps(unresolved_gaps)
     caller = Caller(api_key=api_key, timeout=timeout, max_output_tokens=max_output_tokens,
                     transport=transport, clock=clock, on_call_record=on_call_record)
@@ -818,6 +904,8 @@ def run_council(
 
     answers, dropped = stage1_collect_answers(rendering, models, caller, gaps)
     record["answers"], record["dropped"] = answers, dropped
+    if caller.callback_failures:
+        return _aborted(record, caller, clock)
     if len(answers) < min_answers:
         record["status"] = STATUS_STOPPED
         record["stop_reason"] = (
@@ -830,23 +918,38 @@ def run_council(
     mapping = assign_labels(answers, rng)
     record["label_to_model"] = mapping
     if on_stage1_answers is not None:
-        on_stage1_answers([{"label": a["label"], "model": a["model"], "text": a["text"]} for a in answers])
+        try:
+            on_stage1_answers([{"label": a["label"], "model": a["model"], "text": a["text"]} for a in answers])
+        except Exception as exc:
+            # Not swallowed: the run stops on it and names it in its record.
+            caller.callback_failures.append(("on_stage1_answers", None, type(exc).__name__))
+            return _aborted(record, caller, clock)
 
     reviews = stage2_collect_reviews(rendering, answers, mapping, rng, caller)
     record["reviews"] = reviews
     record["valid_rankings"] = sum(1 for r in reviews if r["valid"])
     aggregate = aggregate_rankings(answers, reviews)
     record["aggregate"] = aggregate
+    if caller.callback_failures:
+        return _aborted(record, caller, clock)
 
     chairman = stage3_chairman(rendering, answers, reviews, aggregate, chairman_model, caller, gaps)
     record["chairman"] = chairman
-    if chairman["ok"]:
+    if caller.callback_failures:
+        return _aborted(record, caller, clock)
+    if chairman["answer"] is not None:
         record["status"] = STATUS_COMPLETE
         record["answer"] = chairman["answer"]
-    else:
+    elif not chairman["ok"]:
         record["status"] = STATUS_CHAIRMAN_FAILED
         record["stop_reason"] = (
             "The chairman's call failed, so the run has no answer; stages 1 and 2 are kept. %s"
+            % chairman["reason"]
+        )
+    else:
+        record["status"] = STATUS_CHAIRMAN_FAILED
+        record["stop_reason"] = (
+            "The chairman gave no answer, so the run has no answer; stages 1 and 2 are kept. %s"
             % chairman["reason"]
         )
     record["finished_at"] = _timestamp(clock)

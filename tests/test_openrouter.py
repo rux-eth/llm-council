@@ -1558,6 +1558,69 @@ class NetworkGuardCheckTest(unittest.TestCase):
         self.assertEqual(netguard.attempts, before)
 
 
+class BatchOnResultTest(unittest.TestCase):
+    def run_batch(self, fake, calls, on_result):
+        return openrouter.chat_completions_batch(
+            calls, api_key=KEY, timeout=TIMEOUT, max_output_tokens=None, transport=fake,
+            on_result=on_result,
+        )
+
+    def test_each_result_handed_back_as_its_call_completes_from_the_calling_thread(self):
+        import threading
+        gate = threading.Event()
+        waited = []
+
+        def slow(_request):
+            waited.append(gate.wait(5))
+            return fo.chat_reply("from A")
+
+        fake = fo.FakeOpenRouter()
+        fake.script_chat(MODEL_A, slow)
+        fake.script_chat(MODEL_B, fo.chat_reply("from B"))
+        fake.script_chat(MODEL_C, fo.error_reply(500, "synthetic"))
+        seen = []
+        caller = threading.get_ident()
+
+        def on_result(index, result):
+            seen.append((index, result.model, result.ok, threading.get_ident()))
+            if len(seen) == 2:
+                gate.set()
+
+        results = self.run_batch(fake, [(MODEL_A, MESSAGES), (MODEL_B, MESSAGES), (MODEL_C, MESSAGES)], on_result)
+        self.assertEqual(waited, [True])
+        self.assertEqual(sorted(seen[:2]), [(1, MODEL_B, True, caller), (2, MODEL_C, False, caller)])
+        self.assertEqual(seen[2], (0, MODEL_A, True, caller))
+        self.assertEqual([r.model for r in results], [MODEL_A, MODEL_B, MODEL_C])
+        self.assertEqual([r.content for r in results], ["from A", "from B", None])
+
+    def test_raising_on_result_loses_no_result(self):
+        fake = fo.FakeOpenRouter()
+        for model in (MODEL_A, MODEL_B, MODEL_C):
+            fake.script_chat(model, fo.chat_reply("ok"))
+        seen = []
+
+        def on_result(index, result):
+            seen.append((index, result.model))
+            if index == 0:
+                raise ValueError("synthetic first")
+            if index == 2:
+                raise KeyError("synthetic second")
+
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_batch(fake, [(MODEL_A, MESSAGES), (MODEL_B, MESSAGES), (MODEL_C, MESSAGES)], on_result)
+        self.assertEqual(sorted(seen), [(0, MODEL_A), (1, MODEL_B), (2, MODEL_C)])
+        self.assertIsInstance(caught.exception.__cause__, (ValueError, KeyError))
+        self.assertIn("call 0 (ValueError), call 2 (KeyError)", str(caught.exception))
+        self.assertEqual(fake.count("chat"), 3)
+
+    def test_on_result_must_be_callable(self):
+        fake = fo.FakeOpenRouter()
+        fake.script_chat(MODEL_A, fo.chat_reply("ok"))
+        with self.assertRaises(TypeError):
+            self.run_batch(fake, [(MODEL_A, MESSAGES)], "not callable")
+        self.assertEqual(fake.count(), 0)
+
+
 def tearDownModule():
     # A blocked connection attempt that some code caught and turned into a
     # result would otherwise leave every test green.

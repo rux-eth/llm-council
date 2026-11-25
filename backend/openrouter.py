@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 # -- Fixed endpoints -------------------------------------------------------
 # Constants on purpose, not settings: the key must not be redirectable by an
@@ -845,7 +845,8 @@ def chat_completions_batch(
     timeout: float,
     max_output_tokens: Optional[int],
     transport: Any,
-    extra_body: Optional[Mapping[str, Any]] = None
+    extra_body: Optional[Mapping[str, Any]] = None,
+    on_result: Optional[Callable[[int, ChatResult], Any]] = None
 ) -> List[ChatResult]:
     """Several chat completions at once, one thread per call.
 
@@ -854,7 +855,18 @@ def chat_completions_batch(
     same model id may appear more than once. Returns one ChatResult per call,
     in the order given, failures included. An unexpected exception inside
     one call becomes that call's `internal_error` failure.
+
+    `on_result`, when given, is called as `on_result(index, result)` once per
+    call, as that call completes (completion order, which need not be call
+    order), from the calling thread, never from a worker thread. If it raises
+    an Exception for some results, every other result still gets its
+    `on_result` call; once all calls have completed, the batch raises one
+    RuntimeError whose `__cause__` is the first exception raised and whose
+    message names each call whose `on_result` raised, with the exception
+    type. It then returns no list; every result was handed to `on_result`.
     """
+    if on_result is not None and not callable(on_result):
+        raise TypeError("on_result must be callable when given")
     pairs = []
     for item in calls:
         model, messages = item
@@ -871,7 +883,28 @@ def chat_completions_batch(
             )
             for pair in pairs
         ]
+        if on_result is not None:
+            _hand_back(futures, on_result)
         return [future.result() for future in futures]
+
+
+def _hand_back(futures, on_result):
+    """Give each completed result to `on_result`; raise once at the end if it raised."""
+    index_of = {future: index for index, future in enumerate(futures)}
+    errors = []
+    for future in concurrent.futures.as_completed(futures):
+        index = index_of[future]
+        try:
+            on_result(index, future.result())
+        except Exception as exc:
+            errors.append((index, exc))
+    if errors:
+        listed = ", ".join("call %d (%s)" % (index, type(exc).__name__) for index, exc in sorted(
+            errors, key=lambda error: error[0]))
+        raise RuntimeError(
+            "on_result raised for %d of %d results: %s. Every result was still handed to on_result."
+            % (len(errors), len(futures), listed)
+        ) from errors[0][1]
 
 
 def chat_completions_parallel(
