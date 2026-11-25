@@ -6,7 +6,7 @@
     "openrouter_api_key": {
       "type": "string",
       "title": "OpenRouter API key",
-      "description": "Your OpenRouter API key. It is stored in the secure credential store and only the tool server receives it.",
+      "description": "Your OpenRouter API key. It is kept in the secure credential store and passed only to this plugin's own processes.",
       "sensitive": true,
       "required": true
     },

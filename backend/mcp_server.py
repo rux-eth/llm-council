@@ -128,10 +128,13 @@ def load_manifest():
     try:
         with open(MANIFEST_PATH, encoding="utf-8") as handle:
             manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         diag("cannot read the plugin manifest (%s)" % type(exc).__name__)
         return {}
-    return manifest if isinstance(manifest, dict) else {}
+    if not isinstance(manifest, dict):
+        diag("the plugin manifest is not a JSON object")
+        return {}
+    return manifest
 
 
 _MANIFEST = load_manifest()
@@ -145,7 +148,7 @@ def plain_option_keys():
         return []
     return [
         key for key, spec in options.items()
-        if key != API_KEY_OPTION
+        if option_env_name(key) != option_env_name(API_KEY_OPTION)
         and not (isinstance(spec, dict) and spec.get("sensitive") is True)
     ]
 
@@ -169,7 +172,12 @@ class ProtocolLog:
             entry["params"] = params
         if note is not None:
             entry["note"] = note
-        line = json.dumps(entry, sort_keys=True) + "\n"
+        try:
+            line = json.dumps(entry, sort_keys=True) + "\n"
+        except (RecursionError, ValueError):
+            entry.pop("params", None)
+            entry["note"] = "params too deeply nested to record"
+            line = json.dumps(entry, sort_keys=True) + "\n"
         with self._lock:
             try:
                 with open(self._path, "a", encoding="utf-8") as handle:
@@ -208,8 +216,12 @@ def is_valid_id(value):
 
 
 def is_number(value):
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value))
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer beyond float range
+        return False
 
 
 def error_response(req_id, code, message):
@@ -234,12 +246,14 @@ def validate_ping_arguments(arguments):
     if "sleep_seconds" in arguments:
         value = arguments["sleep_seconds"]
         if not is_number(value) or value < 0 or value > MAX_SLEEP_SECONDS:
-            return "sleep_seconds must be a number from 0 to %s" % MAX_SLEEP_SECONDS
+            return ("The sleep_seconds argument was not a number from 0 to %g; send a "
+                    "number of seconds in that range, or leave it out." % MAX_SLEEP_SECONDS)
     if "progress_every_seconds" in arguments:
         value = arguments["progress_every_seconds"]
         if not is_number(value) or value < MIN_PROGRESS_INTERVAL_SECONDS:
-            return "progress_every_seconds must be a number of at least %s" % (
-                MIN_PROGRESS_INTERVAL_SECONDS)
+            return ("The progress_every_seconds argument was not a number of at least %g; "
+                    "send a number of seconds of at least %g, or leave it out."
+                    % (MIN_PROGRESS_INTERVAL_SECONDS, MIN_PROGRESS_INTERVAL_SECONDS))
     return None
 
 
@@ -287,7 +301,7 @@ class Server:
             return
         try:
             msg = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # too deep counts as unparsable
             self.log.record(None, note="unparsable")
             diag("parse error: unparsable line of %d bytes ignored" % len(raw))
             return

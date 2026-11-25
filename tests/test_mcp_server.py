@@ -10,6 +10,9 @@ Every line the server writes to stdout is checked to be one complete
 JSON-RPC message. Sleeping calls use fractions of a second.
 """
 
+import ast
+import importlib.util
+import io
 import json
 import os
 import queue
@@ -55,6 +58,16 @@ WAIT_SECONDS = 5.0
 
 FAKE_KEY = "sk-or-v1-test-FAKE-9f3c1d7e5b2a4c6e8d0f1a3b5c7d9e1f"
 
+KEY_DESCRIPTION = (
+    "Your OpenRouter API key. It is kept in the secure credential store and "
+    "passed only to this plugin's own processes."
+)
+
+# Nesting far beyond any interpreter's JSON recursion limit.
+DEEP_NESTING = 100000
+# How long the first of two concurrent writes waits for the second to start.
+OVERLAP_WINDOW_SECONDS = 0.2
+
 
 def load_manifest():
     with open(MANIFEST_PATH, encoding="utf-8") as handle:
@@ -67,6 +80,48 @@ def declared_command():
     server = load_manifest()["mcpServers"][SERVER_KEY]
     args = [a.replace("${CLAUDE_PLUGIN_ROOT}", REPO_ROOT) for a in server["args"]]
     return [sys.executable] + args
+
+
+def plugin_copy(test, manifest_text):
+    """A temporary plugin root holding a copy of the server and the given
+    manifest text. Returns the command that starts the copy."""
+    root = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, root)
+    os.mkdir(os.path.join(root, "backend"))
+    os.mkdir(os.path.join(root, ".claude-plugin"))
+    shutil.copy(SERVER_PATH, os.path.join(root, "backend", "mcp_server.py"))
+    with open(os.path.join(root, ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as handle:
+        handle.write(manifest_text)
+    return [sys.executable, "-I", os.path.join(root, "backend", "mcp_server.py")]
+
+
+def load_server_module():
+    """Import the server file under a private name. Its stdout swap, its
+    sys.path change and any bytecode file are kept out of this process."""
+    saved = sys.stdout, list(sys.path), sys.dont_write_bytecode
+    sys.stdout = io.TextIOWrapper(io.BytesIO())
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("mcp_server_under_test", SERVER_PATH)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.stdout, sys.path[:], sys.dont_write_bytecode = saved
+    return module
+
+
+def leaves(value):
+    """Every scalar inside a parsed JSON value."""
+    if isinstance(value, dict):
+        for item in value.values():
+            for leaf in leaves(item):
+                yield leaf
+    elif isinstance(value, list):
+        for item in value:
+            for leaf in leaves(item):
+                yield leaf
+    else:
+        yield value
 
 
 def clean_env(extra=None):
@@ -252,10 +307,19 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(server["args"], ["-I", "${CLAUDE_PLUGIN_ROOT}/backend/mcp_server.py"])
 
     def test_not_started_as_a_module(self):
-        server = load_manifest()["mcpServers"][SERVER_KEY]
-        self.assertNotIn("-m", server["args"])
-        self.assertNotIn("backend.mcp_server", server["args"])
-        self.assertFalse(any("backend.mcp_server" in a for a in server["args"]))
+        # The manifest starts the file as a script (test_server_command_and_args),
+        # so the file must not need package-relative imports.
+        with open(SERVER_PATH, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        relative = [node.module for node in ast.walk(tree)
+                    if isinstance(node, ast.ImportFrom) and node.level]
+        self.assertEqual(relative, [])
+
+    def test_key_description_says_where_the_key_goes(self):
+        description = load_manifest()["userConfig"][API_KEY_OPTION]["description"]
+        self.assertEqual(description, KEY_DESCRIPTION)
+        with open(MANIFEST_PATH, encoding="utf-8") as handle:
+            self.assertNotIn("only the tool server", handle.read().lower())
 
     def test_env_names_every_option_and_nothing_else(self):
         manifest = load_manifest()
@@ -408,6 +472,144 @@ class TestMalformedInput(ServerTestCase):
         self.assertEqual(server.close(), 0)
 
 
+    def test_too_deeply_nested_line_is_a_parse_error(self):
+        server = self.start()
+        server.initialize()
+        server.send({"jsonrpc": "2.0", "id": "call", "method": "tools/call", "params": {
+            "name": PING_TOOL, "arguments": {"sleep_seconds": 0.2}}})
+        server.send_raw(b"[" * DEEP_NESTING + b"\n")
+        server.send({"jsonrpc": "2.0", "id": "after", "method": "ping"})
+        replies = {}
+        while len(replies) < 2:
+            msg = server.recv()
+            replies[msg["id"]] = msg
+        self.assertEqual(replies["after"], {"jsonrpc": "2.0", "id": "after", "result": {}})
+        self.assertIs(replies["call"]["result"]["isError"], False)
+        self.assertEqual(server.close(), 0)
+        self.assertIn(b"parse error", server.stderr)
+        self.assertNotIn(b"Traceback", server.stderr)
+
+    def test_nesting_near_the_interpreter_limit_never_stops_the_server(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        server = self.start(env=clean_env({LOG_ENV: os.path.join(tmp, "protocol.log")}))
+        limit = sys.getrecursionlimit()
+        for depth in range(limit - 40, limit + 10, 2):
+            deep = "[" * depth + "]" * depth
+            server.send_raw((
+                '{"jsonrpc":"2.0","id":"i%d","method":"initialize",'
+                '"params":{"protocolVersion":"%s","deep":%s}}\n'
+                % (depth, PROTOCOL_VERSION, deep)).encode("ascii"))
+            server.send_raw((
+                '{"jsonrpc":"2.0","id":"c%d","method":"tools/call","params":{"name":%s}}\n'
+                % (depth, deep)).encode("ascii"))
+            server.send({"jsonrpc": "2.0", "id": "p%d" % depth, "method": "ping"})
+            while server.recv().get("id") != "p%d" % depth:
+                pass
+        self.assertEqual(server.close(), 0)
+        self.assertNotIn(b"Traceback", server.stderr)
+
+    def test_malformed_notification_gets_no_reply(self):
+        server = self.start()
+        server.initialize()
+        for msg in ({"jsonrpc": "1.0", "method": "notifications/x"},
+                    {"jsonrpc": "2.0", "method": 5},
+                    {"method": "notifications/x"},
+                    {"jsonrpc": "2.0"}):
+            server.send(msg)
+        server.send({"jsonrpc": "2.0", "id": "after", "method": "ping"})
+        self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": "after", "result": {}})
+        self.assertEqual(server.drain(0.1), [])
+        self.assertEqual(server.close(), 0)
+
+    def test_invalid_ids_get_no_reply(self):
+        server = self.start()
+        server.initialize()
+        for bad in (None, 1.5, True, {"a": 1}, [1]):
+            server.send({"jsonrpc": "2.0", "id": bad, "method": "ping"})
+        server.send({"jsonrpc": "2.0", "id": "after", "method": "ping"})
+        self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": "after", "result": {}})
+        self.assertEqual(server.drain(0.1), [])
+        self.assertEqual(server.close(), 0)
+
+
+class TestManifestRead(ServerTestCase):
+    def test_too_deeply_nested_manifest_is_unreadable(self):
+        command = plugin_copy(self, "[" * DEEP_NESTING)
+        env = clean_env({OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): FAKE_KEY})
+        server = self.start(command=command, env=env)
+        self.assertEqual(server.initialize()["result"]["serverInfo"]["version"], "unknown")
+        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
+        self.assertEqual(report["options"], {})
+        self.assertEqual(server.close(), 0)
+        self.assertIn(b"cannot read the plugin manifest", server.stderr)
+        self.assertNotIn(b"Traceback", server.stderr)
+        self.assertNotIn(FAKE_KEY.encode("utf-8"), server.stdout + server.stderr)
+
+    def test_manifest_that_is_not_an_object_is_reported(self):
+        server = self.start(command=plugin_copy(self, "[1, 2]"))
+        self.assertEqual(server.initialize()["result"]["serverInfo"]["version"], "unknown")
+        self.assertEqual(server.close(), 0)
+        self.assertIn(b"plugin manifest", server.stderr)
+
+    def test_key_is_excluded_by_variable_name(self):
+        manifest = load_manifest()
+        plain = {"type": "string", "title": "T", "description": "D."}
+        manifest["userConfig"] = {
+            "chairman_model": dict(plain),
+            "OPENROUTER_API_KEY": dict(plain),
+            "OpenRouter_Api_Key": dict(plain),
+        }
+        env = clean_env({
+            OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): FAKE_KEY,
+            OPTION_ENV_PREFIX + "CHAIRMAN_MODEL": "x/y",
+        })
+        server = self.start(command=plugin_copy(self, json.dumps(manifest)), env=env)
+        server.initialize()
+        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
+        self.assertEqual(report["options"], {"chairman_model": "x/y"})
+        self.assertIs(report["key_present"], True)
+        self.assertEqual(server.close(), 0)
+        self.assertNotIn(FAKE_KEY.encode("utf-8"), server.stdout + server.stderr)
+
+
+class TestOutput(unittest.TestCase):
+    def test_writes_never_overlap(self):
+        module = load_server_module()
+        entered, second_started = threading.Event(), threading.Event()
+        guard = threading.Lock()
+        state = {"writers": 0, "overlap": False, "writes": []}
+
+        class Stream:
+            def write(self, data):
+                with guard:
+                    state["writers"] += 1
+                    first = not state["writes"] and not entered.is_set()
+                    if state["writers"] > 1:
+                        state["overlap"] = True
+                        second_started.set()
+                entered.set()
+                if first:
+                    second_started.wait(OVERLAP_WINDOW_SECONDS)
+                with guard:
+                    state["writes"].append(data)
+                    state["writers"] -= 1
+
+            def flush(self):
+                pass
+
+        out = module.Output(Stream())
+        first = threading.Thread(target=out.send, args=({"jsonrpc": "2.0", "method": "a"},))
+        first.start()
+        self.assertTrue(entered.wait(WAIT_SECONDS))
+        second = threading.Thread(target=out.send, args=({"jsonrpc": "2.0", "method": "b"},))
+        second.start()
+        first.join(WAIT_SECONDS)
+        second.join(WAIT_SECONDS)
+        self.assertFalse(state["overlap"], "two writes to stdout overlapped")
+        self.assertEqual(b"".join(state["writes"]).count(b"\n"), 2)
+
+
 class TestTools(ServerTestCase):
     def list_tools(self, server):
         reply = server.request("list", "tools/list", {})
@@ -529,6 +731,34 @@ class TestTools(ServerTestCase):
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
         self.assertEqual(server.close(), 0)
 
+    def test_numbers_out_of_range_take_the_documented_path(self):
+        server = self.start()
+        server.initialize()
+        cases = {
+            "sleep_seconds": ("600", [10 ** 400, -10 ** 400, float("nan"), float("inf"),
+                                      float("-inf"), -1, -0.001, 600.0001, True, False,
+                                      "1", None, [1]]),
+            "progress_every_seconds": ("0.05", [10 ** 400, float("nan"), float("inf"),
+                                                0.01, -1, True, "1"]),
+        }
+        req_id = 100
+        for argument, (bound, values) in cases.items():
+            texts = set()
+            for value in values:
+                req_id += 1
+                reply = server.request(req_id, "tools/call", {
+                    "name": PING_TOOL, "arguments": {argument: value}})
+                self.assertIn("result", reply, (argument, value, reply))
+                self.assertIs(reply["result"]["isError"], True, (argument, value))
+                texts.add(reply["result"]["content"][0]["text"])
+            self.assertEqual(len(texts), 1, texts)
+            text = texts.pop()
+            self.assertTrue(text.startswith("The %s argument " % argument), text)
+            self.assertIn(bound, text)
+            self.assertIn("send", text)
+            self.assertTrue(text.endswith("."), text)
+        self.assertEqual(server.close(), 0)
+
 
 class TestSleepingCalls(ServerTestCase):
     def test_progress_only_with_token_and_reader_not_blocked(self):
@@ -543,21 +773,13 @@ class TestSleepingCalls(ServerTestCase):
             "name": PING_TOOL,
             "arguments": {"sleep_seconds": 0.3, "progress_every_seconds": 0.05},
         }})
-        sent = time.monotonic()
-        server.send({"jsonrpc": "2.0", "id": "mid", "method": "ping"})
-        progress, replies, ping_at = [], {}, None
+        progress, replies = [], {}
         while len(replies) < 2:
-            at, msg = server.recv_timed()
+            msg = server.recv()
             if msg.get("method") == "notifications/progress":
                 progress.append(msg)
-            elif msg.get("id") == "mid":
-                ping_at = at
-                self.assertEqual(msg["result"], {})
-                self.assertEqual(replies, {}, "ping answered only after a call ended")
             else:
                 replies[msg["id"]] = msg
-        self.assertIsNotNone(ping_at)
-        self.assertLess(ping_at - sent, 0.2)
         self.assertGreaterEqual(len(progress), 2)
         values = []
         for note in progress:
@@ -567,6 +789,15 @@ class TestSleepingCalls(ServerTestCase):
         self.assertEqual(values, sorted(set(values)), "progress must strictly increase")
         for req_id in ("with", "without"):
             self.assertIs(replies[req_id]["result"]["isError"], False)
+        self.assertEqual(server.close(), 0)
+
+    def test_reader_not_blocked_by_a_sleeping_call(self):
+        server = self.start()
+        server.initialize()
+        server.send({"jsonrpc": "2.0", "id": "long", "method": "tools/call", "params": {
+            "name": PING_TOOL, "arguments": {"sleep_seconds": 30}}})
+        server.send({"jsonrpc": "2.0", "id": "mid", "method": "ping"})
+        self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": "mid", "result": {}})
         self.assertEqual(server.close(), 0)
 
     def test_cancelled_call_sends_nothing_further(self):
@@ -639,8 +870,8 @@ class TestProtocolLog(ServerTestCase):
         server = self.start(env=clean_env({LOG_ENV: log_path}))
         server.request(1, "server/discover", {"probe": "x"})
         server.initialize()
-        server.request(2, "ping")
-        server.request(3, "tools/list")
+        server.request(2, "ping", {"probe": "p"})
+        server.request(3, "tools/list", {"cursor": "c"})
         self.assertEqual(server.close(), 0)
         with open(log_path, encoding="utf-8") as handle:
             entries = [json.loads(line) for line in handle]
@@ -703,18 +934,39 @@ class TestSecrecy(ServerTestCase):
         server.request(2, "tools/call", {"name": MARKED_TOOL})
         server.request(3, "tools/call", {"name": PING_TOOL, "arguments": {"sleep_seconds": "x"}})
         server.request(4, "no/such")
+        server.send({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+            "name": PING_TOOL, "arguments": {"sleep_seconds": 0.15, "progress_every_seconds": 0.05},
+            "_meta": {"progressToken": "t5"}}})
+        while server.recv().get("id") != 5:
+            pass
         self.assertEqual(server.close(), 0)
-        with open(log_path, "rb") as handle:
-            log_bytes = handle.read()
-        secret = FAKE_KEY.encode("utf-8")
-        for name, data in (("stdout", server.stdout), ("stderr", server.stderr),
-                           ("protocol log", log_bytes)):
-            self.assertNotIn(secret, data, name)
-            self.assertNotIn(secret[8:], data, name)
-        # Only presence is reported: no field carries the value or its length.
-        self.assertEqual(
-            sorted(k for k in report if k.startswith("key")),
-            ["key_placeholder_unsubstituted", "key_present"])
+        with open(log_path, encoding="utf-8") as handle:
+            log_text = handle.read()
+        tool_texts = []
+        for line in server.raw_lines:
+            result = json.loads(line.decode("utf-8")).get("result")
+            if isinstance(result, dict) and isinstance(result.get("content"), list):
+                tool_texts.extend(item["text"] for item in result["content"])
+        self.assertEqual(len(tool_texts), 4)
+        streams = [("stdout", server.stdout.decode("utf-8")),
+                   ("stderr", server.stderr.decode("utf-8", "replace")),
+                   ("protocol log", log_text)]
+        streams += [("tool result %d" % n, text) for n, text in enumerate(tool_texts)]
+        windows = [FAKE_KEY[i:i + 8] for i in range(len(FAKE_KEY) - 7)]
+        for name, text in streams:
+            for window in windows:
+                self.assertNotIn(window, text, name)
+        # Only presence is reported: no value anywhere carries the key's length.
+        for text in tool_texts:
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = text
+            for leaf in leaves(parsed):
+                if isinstance(leaf, bool):
+                    continue
+                self.assertNotEqual(leaf, len(FAKE_KEY), text)
+                self.assertNotEqual(leaf, str(len(FAKE_KEY)), text)
 
 
 if __name__ == "__main__":
