@@ -455,7 +455,7 @@ class TestSaveNeverRaises(Folder):
     def test_save_refuses_rather_than_writing_non_finite_numbers(self):
         # With the replacement of non-finite numbers switched off, strict
         # serialization is the second line: the save fails and writes nothing.
-        with mock.patch.object(storage, "_finite_copy", side_effect=lambda value, path, found: value):
+        with mock.patch.object(storage, "_finite_copy", side_effect=lambda value, *rest: value):
             result = self.save(estimate={"total": float("nan"), "total_at_cap": None})
         self.assertNotSaved(result)
         self.assertFalse(os.path.exists(self.path()))
@@ -833,6 +833,10 @@ DAMAGED = (
     (b'{"schema_version": 1, "council": {"answers": "MODELTEXT"}}', "marker"),
     (b'{"llm_council_saved_run": true, "schema_version": 2, "council": "MODELTEXT"}',
      "later version"),
+    (b'{"llm_council_saved_run": true, "schema_version": true, "council": {"answers": "MODELTEXT"}}',
+     "schema_version"),
+    (b'{"llm_council_saved_run": true, "schema_version": 1.0, "council": {"answers": "MODELTEXT"}}',
+     "schema_version"),
     (b'{"llm_council_saved_run": true, "schema_version": 1, "run_id": "x",'
      b' "package": {"question": "Q?"}, "council": {"answers": "MODELTEXT"}}', "council.answers"),
 )
@@ -1246,6 +1250,249 @@ class TestSize(Folder):
                 self.assertLessEqual(units(text), limit)
                 self.assertIn("was cut", text)
                 text.encode("utf-16-le")  # no lone surrogate was produced by the cut
+
+
+# -- Large numbers, exact limits, temporary names, other faults ------------
+
+
+# 10 ** 4300 is a one and 4,300 zeros: 4,301 digits, one more than the bound.
+TOO_LARGE = 10 ** 4300
+# 10 ** 4300 - 1 is 4,300 nines: exactly the bound, so it is kept.
+LARGEST_KEPT = 10 ** 4300 - 1
+USAGE_PATH = ["council", "calls", 0, "usage", "prompt_tokens"]
+TOO_LARGE_SENTENCE = ("A whole number too large to store (more than 4300 digits) was replaced by "
+                      "null in the saved file; its location is listed under non_finite_paths.")
+
+
+class TestLargeWholeNumbers(Folder):
+    def save_usage(self, value):
+        record = council_record()
+        record["calls"][0]["usage"] = {"prompt_tokens": value, "completion_tokens": 20,
+                                       "total_tokens": 30}
+        return self.save(council=record)
+
+    def test_a_number_too_large_to_store_is_saved_as_null_with_its_location(self):
+        for value in (TOO_LARGE, -TOO_LARGE):
+            with self.subTest(negative=value < 0):
+                result = self.save_usage(value)
+                self.assertTrue(result.saved, result.messages)
+                self.assertEqual(result.messages,
+                                 ("The run was saved to %s." % self.path(), TOO_LARGE_SENTENCE))
+                saved = self.load()
+                self.assertIsNone(saved["council"]["calls"][0]["usage"]["prompt_tokens"])
+                self.assertEqual(saved["non_finite_paths"], [USAGE_PATH])
+                for section in SEVEN:
+                    text = self.details(section)
+                    self.assertTrue(text.startswith(HEADER), text[:400])
+                    self.assertNotIn("cannot be shown", text)
+                self.assertIn("council call 1 prompt tokens: unknown\n", self.details("costs"))
+
+    def test_the_file_is_byte_for_byte_the_one_a_non_finite_number_gives(self):
+        # Both are replaced by null at the same location, so the bytes match on
+        # every interpreter.
+        self.assertTrue(self.save_usage(TOO_LARGE).saved)
+        large = self.read_bytes()
+        self.assertTrue(self.save_usage(float("nan")).saved)
+        self.assertEqual(large, self.read_bytes())
+
+    def test_a_number_of_exactly_the_bound_is_kept(self):
+        for value in (LARGEST_KEPT, -LARGEST_KEPT):
+            with self.subTest(negative=value < 0):
+                result = self.save_usage(value)
+                self.assertEqual(result.messages, ("The run was saved to %s." % self.path(),))
+                saved = self.load()
+                self.assertTrue(saved["council"]["calls"][0]["usage"]["prompt_tokens"] == value)
+                self.assertEqual(saved["non_finite_paths"], [])
+                self.assertIn("council call 1 completion tokens: 20\n", self.details("costs"))
+
+
+class TestExactLimit(Folder):
+    def test_a_text_of_exactly_the_limit_is_whole_and_one_unit_less_is_cut(self):
+        self.assertTrue(self.save().saved)
+        whole = HEADER + EXPECTED["answers"]  # written by hand above
+        size = units(whole)
+        self.assertEqual(self.details("answers", limit=size), whole)
+        cut = self.details("answers", limit=size - 1)
+        self.assertIn("was cut", cut)
+        self.assertLessEqual(units(cut), size - 1)
+
+    def test_the_same_pair_at_the_smallest_limit_of_2000(self):
+        base = HEADER + EXPECTED["answers"]
+        # Each "y" is one unit, so padding the second answer by 2000 - units(base)
+        # makes the whole text exactly 2000 units.
+        pad = "y" * (2000 - units(base))
+        self.assertTrue(pad)
+        record = council_record()
+        record["answers"][1]["text"] = "Beta says no." + pad
+        self.assertTrue(self.save(council=record).saved)
+        whole = base.replace("\n> Beta says no.\n", "\n> Beta says no." + pad + "\n")
+        self.assertEqual(units(whole), 2000)
+        self.assertEqual(self.details("answers", limit=2000), whole)
+        cut = self.details("answers", limit=1999)
+        self.assertIn("was cut", cut)
+        self.assertLessEqual(units(cut), 1999)
+
+
+class TestTemporaryNames(Folder):
+    def plant(self):
+        os.mkdir(self.runs, 0o700)
+        # StubRandom(0x77) gives the eight hex digits 00000077.
+        planted = os.path.join(self.runs, "." + RUN_ID + ".00000077.tmp")
+        with open(planted, "w") as handle:
+            handle.write("not ours")
+        return planted
+
+    def assertKept(self, planted):
+        with open(planted) as handle:
+            self.assertEqual(handle.read(), "not ours")
+
+    def test_the_folder_check_keeps_a_file_it_did_not_create(self):
+        planted = self.plant()
+        result = storage.check_runs_dir(self.runs, run_id=RUN_ID, random_source=StubRandom(0x77))
+        self.assertFalse(result.ok)
+        self.assertIn("a test file could not be created and removed there", " ".join(result.messages))
+        self.assertKept(planted)
+
+    def test_the_save_keeps_a_file_it_did_not_create(self):
+        planted = self.plant()
+        result = self.save(rnd=StubRandom(0x77))
+        self.assertFalse(result.saved)
+        self.assertIn("a temporary file could not be created", " ".join(result.messages))
+        self.assertKept(planted)
+
+
+def runtime_error(*_args, **_kwargs):
+    raise RuntimeError("synthetic fault")
+
+
+class TestFaultsThatAreNotOsErrors(Folder):
+    def test_a_fault_before_the_rename_keeps_the_old_file_and_no_temporary_file(self):
+        self.save()
+        before = self.read_bytes()
+        real_close = os.close
+
+        def close_then_fail(fd):
+            real_close(fd)
+            runtime_error()
+
+        for name, effect in (("os.fchmod", runtime_error), ("os.write", runtime_error),
+                             ("os.fsync", runtime_error), ("os.close", close_then_fail),
+                             ("os.replace", runtime_error)):
+            with self.subTest(name=name):
+                with mock.patch(name, side_effect=effect):
+                    result = self.save(phase="checker", rnd=StubRandom(0x55))
+                self.assertFalse(result.saved)
+                self.assertIsNone(result.path)
+                self.assertEqual(result.messages, (
+                    "The run was not saved because writing %s failed (RuntimeError); the "
+                    "previous saved version, if any, is unchanged." % self.path(),))
+                self.assertEqual(self.read_bytes(), before)
+                self.assertEqual(os.listdir(self.runs), [RUN_ID + ".json"])
+
+    def test_a_fault_in_fchmod_closes_the_descriptor(self):
+        real_open = os.open
+        opened = []
+
+        def recording(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if str(path).endswith(".tmp"):
+                opened.append(fd)
+            return fd
+
+        with mock.patch("os.open", side_effect=recording), \
+                mock.patch("os.fchmod", side_effect=runtime_error):
+            self.assertFalse(self.save().saved)
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+
+    def test_a_fault_after_the_rename_says_the_run_was_saved(self):
+        real_fsync = os.fsync
+        seen = []
+
+        def folder_fails(fd):
+            seen.append(fd)
+            if len(seen) == 2:
+                runtime_error()
+            return real_fsync(fd)
+
+        with mock.patch("os.fsync", side_effect=folder_fails):
+            result = self.save()
+        self.assertTrue(result.saved)
+        self.assertEqual(result.path, self.path())
+        self.assertEqual(result.messages, (
+            "The run was saved to %s, but the folder could not be flushed to disk "
+            "(RuntimeError), so a power loss could still lose this save." % self.path(),))
+        self.assertEqual(self.load()["run_id"], RUN_ID)
+        self.assertEqual(os.listdir(self.runs), [RUN_ID + ".json"])
+
+    def test_a_fault_in_the_folder_check_removes_its_test_file(self):
+        with mock.patch("os.fsync", side_effect=runtime_error):
+            result = storage.check_runs_dir(self.runs, run_id=RUN_ID,
+                                            random_source=StubRandom(0x77))
+        self.assertFalse(result.ok)
+        self.assertIn("(RuntimeError)", " ".join(result.messages))
+        self.assertEqual(os.listdir(self.runs), [])
+
+
+class TestUnexpectedFaultSentences(Folder):
+    def test_each_unexpected_fault_is_reported_in_a_plain_sentence(self):
+        with mock.patch.object(storage, "_save", side_effect=ValueError("synthetic")):
+            result = self.save()
+        self.assertEqual(result.messages, (
+            "The run was not saved because the code that saves runs failed unexpectedly "
+            "(ValueError); the run itself is unaffected.",))
+        with mock.patch.object(storage, "_details", side_effect=RuntimeError("synthetic")):
+            text = self.details("overview")
+        self.assertEqual(text, "council_details could not read the saved run because the code "
+                               "that reads saved runs failed unexpectedly (RuntimeError); "
+                               "nothing from the file is shown.")
+        with mock.patch.object(storage, "_folder_policy", side_effect=RuntimeError("synthetic")):
+            check = storage.check_runs_dir(self.runs, run_id=RUN_ID, random_source=StubRandom(1))
+        self.assertEqual(check.messages, (
+            "Saving is on, but the runs folder %s cannot be used: the code that checks it "
+            "failed unexpectedly (RuntimeError). Fix the folder, or turn save_runs off in the "
+            "plugin's settings for llm-council so runs are not saved, then ask again."
+            % self.runs,))
+
+
+class TestSecondLookNotRun(Folder):
+    def test_a_second_look_that_did_not_run_has_no_cost_row(self):
+        state = checker_state()
+        state["second_look"] = {
+            "model": CHK, "status": "not_run", "reason": "No split was needed.", "splits": [],
+            "answer_labels": [], "ignored_keys": [], "raw_reply": None,
+            "usage": {"prompt_tokens": 7, "completion_tokens": 8, "total_tokens": 15},
+            "cost": 0.3, "finish_reason": None, "failure": None}
+        self.assertTrue(self.save(checker=state).saved)
+        rows = ("second look model:\n> lab-three/model-gamma\n"
+                "second look cost: unknown\n"
+                "second look prompt tokens: unknown\n"
+                "second look completion tokens: unknown\n"
+                "second look total tokens: unknown\n")
+        self.assertIn(rows, EXPECTED["costs"])
+        self.assertEqual(self.details("costs"), HEADER + EXPECTED["costs"].replace(rows, ""))
+
+
+class TestPublicHelpers(unittest.TestCase):
+    def test_quote_untrusted_quotes_every_line(self):
+        self.assertEqual(storage.quote_untrusted("one\ntwo\r\nthree"),
+                         ["> one", "> two", "> three"])
+        self.assertEqual(storage.quote_untrusted(""), ["> "])
+
+    def test_count_units_counts_utf16_code_units(self):
+        # "a" is one unit, U+1F600 two, a lone surrogate one: 1 + 2 + 1 = 4.
+        self.assertEqual(storage.count_units("a\U0001F600\ud800"), 4)
+
+    def test_fit_to_limit_keeps_a_short_text_and_cuts_a_long_one(self):
+        self.assertEqual(storage.fit_to_limit("x" * 300, 300, []), "x" * 300)
+        tail = ("\n\nThis result was cut to its first %d of 300 characters, counted in UTF-16 "
+                "code units, to stay within details_max_chars. This section has no items to "
+                "ask for one at a time.")
+        # The room is sized with the limit written in the sentence; the kept
+        # count is then written in its place.
+        kept = 250 - len(tail % 250)
+        self.assertEqual(storage.fit_to_limit("x" * 300, 250, []), "x" * kept + tail % kept)
 
 
 # -- Marker as a source, housekeeping --------------------------------------

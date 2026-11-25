@@ -37,6 +37,12 @@ Public shape:
         One text for council_details. `run_id` is an id or LATEST. Never
         raises.
 
+    quote_untrusted(text) -> list of lines, each starting with QUOTE_PREFIX
+    count_units(text) -> int            length in UTF-16 code units
+    fit_to_limit(text, limit, items) -> str
+        `text` itself, or its cut prefix and the cut sentence, within
+        `limit` UTF-16 code units.
+
 The file is one strict JSON object, ASCII-escaped and indented, with mode
 0o600, written to a temporary file in the same folder, flushed to disk and
 renamed over the old one, so a process that dies mid-save leaves the old
@@ -82,9 +88,13 @@ FILE_ENCODING = "utf-8"
 UTF8_BOM = b"\xef\xbb\xbf"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TIME_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-# Python 3.11 and later refuse to read a whole number longer than this; the
-# same bound is applied on 3.9, so every interpreter refuses the same files.
+# Python 3.11 and later refuse to read or write a whole number longer than
+# this; the same bound is applied on 3.9, so every interpreter refuses the
+# same files, and a longer number is saved as null on every interpreter.
 MAX_INTEGER_DIGITS = 4300
+# The smallest whole number with more than MAX_INTEGER_DIGITS digits, built
+# without converting a number to text.
+_TOO_LARGE_INTEGER = 10 ** MAX_INTEGER_DIGITS
 # Characters above this code point take two UTF-16 code units.
 LAST_SINGLE_UNIT_CODE_POINT = 0xFFFF
 
@@ -157,8 +167,12 @@ TEMP_LEFT = ("The temporary file {path} could not be removed ({reason}); every r
              "it, and it can be deleted by hand.")
 FOLDER_SYNC_FAILED = ("The run was saved to {path}, but the folder could not be flushed to disk "
                       "({reason}), so a power loss could still lose this save.")
-UNEXPECTED_SAVE = ("The run was not saved because of an unexpected {kind} error in the code "
-                   "that saves runs; the run itself is unaffected.")
+UNEXPECTED_SAVE = ("The run was not saved because the code that saves runs failed unexpectedly "
+                   "({kind}); the run itself is unaffected.")
+UNEXPECTED_CHECK = "the code that checks it failed unexpectedly ({kind})."
+NUMBER_TOO_LARGE = ("A whole number too large to store (more than %d digits) was replaced by null "
+                    "in the saved file; its location is listed under %s."
+                    % (MAX_INTEGER_DIGITS, KEY_NON_FINITE))
 CHECK_OK = "The runs folder {folder} can be written."
 CHECK_FAILED = "Saving is on, but the runs folder {folder} cannot be used: {problem}"
 PROBE_FAILED = "a test file could not be created and removed there ({reason})."
@@ -181,8 +195,8 @@ LATEST_NEXT = (" It is the newest saved run, so latest stops at it rather than s
 LATEST_NO_NEXT = " It is the only saved run in the folder."
 PART_DAMAGED = ("The saved run file {name} in {folder} is damaged: {where} {problem}, so the "
                 "{section} section cannot be shown. Other sections may still be readable.")
-UNEXPECTED_READ = ("council_details could not read the saved run because of an unexpected "
-                   "{kind} error; nothing from the file is shown.")
+UNEXPECTED_READ = ("council_details could not read the saved run because the code that reads "
+                   "saved runs failed unexpectedly ({kind}); nothing from the file is shown.")
 NO_QUESTION = "Question: not available, because the saved package has no question."
 COUNCIL_NOT_RUN = "The council has not run yet in this saved run."
 CHECKER_NOT_RUN = "The context check has not run yet in this saved run."
@@ -266,7 +280,7 @@ def _id_instant(run_id):
 
 
 def _reason(exc):
-    return exc.strerror or type(exc).__name__
+    return getattr(exc, "strerror", None) or type(exc).__name__
 
 
 def _owner(owner_id):
@@ -318,14 +332,8 @@ def _temp_path(folder, run_id, random_source):
 
 
 def _create_temp(path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, FILE_MODE)
-    try:
-        os.fchmod(fd, FILE_MODE)
-    except OSError:
-        os.close(fd)
-        os.unlink(path)
-        raise
-    return fd
+    """Create our temporary file; it is ours only once this has returned."""
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, FILE_MODE)
 
 
 def _remove_temp(path):
@@ -340,14 +348,21 @@ def _remove_temp(path):
 
 
 def _write_atomically(folder, path, data, run_id, random_source):
-    """Return (problem sentences, note or None)."""
+    """Return (problem sentences, note or None).
+
+    Once our own temporary file exists, every exit path closes its descriptor
+    and removes it unless it has been renamed into place; a fault after the
+    rename is a note on a saved run, not a failed save.
+    """
     temp = _temp_path(folder, run_id, random_source)
     try:
         fd = _create_temp(temp)
     except OSError as exc:
         return [TEMP_CREATE_FAILED.format(folder=folder, reason=_reason(exc))], None
+    renamed = False
     try:
         try:
+            os.fchmod(fd, FILE_MODE)
             view = memoryview(data)
             while view:
                 written = os.write(fd, view)
@@ -358,20 +373,24 @@ def _write_atomically(folder, path, data, run_id, random_source):
         finally:
             os.close(fd)
         os.replace(temp, path)
-    except OSError as exc:
-        problems = [WRITE_FAILED.format(path=path, reason=_reason(exc))]
-        left = _remove_temp(temp)
-        if left is not None:
-            problems.append(left)
-        return problems, None
-    try:
+        renamed = True
         folder_fd = os.open(folder, os.O_RDONLY)
         try:
             os.fsync(folder_fd)
         finally:
             os.close(folder_fd)
-    except OSError as exc:
-        return [], FOLDER_SYNC_FAILED.format(path=path, reason=_reason(exc))
+    except Exception as exc:  # reported in the result, never raised
+        if renamed:
+            return [], FOLDER_SYNC_FAILED.format(path=path, reason=_reason(exc))
+        problems = [WRITE_FAILED.format(path=path, reason=_reason(exc))]
+        left = _remove_temp(temp)
+        if left is not None:
+            problems.append(left)
+        return problems, None
+    except BaseException:
+        if not renamed:
+            _remove_temp(temp)
+        raise
     return [], None
 
 
@@ -393,19 +412,26 @@ def check_runs_dir(runs_dir, *, run_id, random_source, owner_id=None):
         temp = _temp_path(runs_dir, run_id, random_source)
         try:
             fd = _create_temp(temp)
+        except OSError as exc:
+            # The name was not created by us, so nothing is removed.
+            return refuse(PROBE_FAILED.format(reason=_reason(exc)))
+        try:
             try:
+                os.fchmod(fd, FILE_MODE)
                 os.fsync(fd)
             finally:
                 os.close(fd)
             os.unlink(temp)
-        except OSError as exc:
+        except Exception as exc:  # reported in the result, never raised
             left = _remove_temp(temp)
-            problem = PROBE_FAILED.format(reason=_reason(exc))
-            result = refuse(problem)
+            result = refuse(PROBE_FAILED.format(reason=_reason(exc)))
             return FolderCheck(False, result.messages + ((left,) if left else ()))
+        except BaseException:
+            _remove_temp(temp)
+            raise
         return FolderCheck(True, (CHECK_OK.format(folder=runs_dir),) + tuple(notes))
     except Exception as exc:  # reported, never raised: the caller decides
-        return refuse("an unexpected %s error occurred while checking it." % type(exc).__name__)
+        return refuse(UNEXPECTED_CHECK.format(kind=type(exc).__name__))
 
 
 # -- Saving ----------------------------------------------------------------
@@ -418,10 +444,18 @@ class _Unserializable(Exception):
         self.kind = kind
 
 
-def _finite_copy(value, path, found):
-    """A deep, JSON-ready copy; non-finite numbers become None, their paths kept in `found`."""
-    if value is None or isinstance(value, (bool, str, int)):
+def _finite_copy(value, path, found, too_large):
+    """A deep, JSON-ready copy; non-finite numbers and whole numbers of more
+    than MAX_INTEGER_DIGITS digits become None, their paths kept in `found`
+    (the second kind also in `too_large`)."""
+    if value is None or isinstance(value, (bool, str)):
         return value
+    if isinstance(value, int):
+        if -_TOO_LARGE_INTEGER < value < _TOO_LARGE_INTEGER:
+            return value
+        found.append(list(path))
+        too_large.append(list(path))
+        return None
     if isinstance(value, float):
         if math.isfinite(value):
             return value
@@ -432,10 +466,11 @@ def _finite_copy(value, path, found):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise _Unserializable(path, "a key that is not text")
-            copied[key] = _finite_copy(item, path + [key], found)
+            copied[key] = _finite_copy(item, path + [key], found, too_large)
         return copied
     if isinstance(value, (list, tuple)):
-        return [_finite_copy(item, path + [index], found) for index, item in enumerate(value)]
+        return [_finite_copy(item, path + [index], found, too_large)
+                for index, item in enumerate(value)]
     raise _Unserializable(path, type(value).__name__)
 
 
@@ -539,8 +574,9 @@ def _save(runs_dir, save_runs, run_id, phase, now, random_source, owner_id, secr
         KEY_NON_FINITE: [],
     }
     found = []
+    too_large = []
     try:
-        clean = _finite_copy(copy.deepcopy(envelope), [], found)
+        clean = _finite_copy(copy.deepcopy(envelope), [], found, too_large)
     except _Unserializable as exc:
         part = exc.path[0] if exc.path else "top"
         return _not_saved(UNSERIALIZABLE.format(part=part, kind=exc.kind))
@@ -555,6 +591,8 @@ def _save(runs_dir, save_runs, run_id, phase, now, random_source, owner_id, secr
         if not isinstance(parsed, dict) or parsed.get(SAVED_RUN_MARKER_KEY) is not True:
             return _not_saved(REDACTION_BROKE)
         messages.append(REDACTED_SENTENCE)
+    if too_large:
+        messages.append(NUMBER_TOO_LARGE)
     path = os.path.join(runs_dir, run_id + RUN_FILE_SUFFIX)
     problems, note = _write_atomically(runs_dir, path, text.encode(FILE_ENCODING), run_id,
                                        random_source)
@@ -643,7 +681,7 @@ def run_details(*, runs_dir, save_runs, run_id, section, item=None, details_max_
         text, items = _details(runs_dir, save_runs, run_id, section, item, owner_id)
     except Exception as exc:  # reported, never raised: nothing from the file is shown
         text, items = UNEXPECTED_READ.format(kind=type(exc).__name__), []
-    return _fit(text, details_max_chars, items)
+    return fit_to_limit(text, details_max_chars, items)
 
 
 def _details(runs_dir, save_runs, run_id, section, item, owner_id):
@@ -714,7 +752,9 @@ def _array(value, where):
     return value
 
 
-def _quote(text):
+def quote_untrusted(text):
+    """Untrusted text as lines that each start with QUOTE_PREFIX; every line
+    break str.splitlines knows starts a new quoted line."""
     return [QUOTE_PREFIX + line for line in (text.splitlines() or [""])]
 
 
@@ -734,16 +774,16 @@ def _put(lines, name, value):
         lines.append("%s: %r" % (name, value))
     elif isinstance(value, str):
         lines.append(name + ":")
-        lines.extend(_quote(value))
+        lines.extend(quote_untrusted(value))
     elif isinstance(value, list) and not value:
         lines.append(name + ": none")
     elif isinstance(value, list) and all(isinstance(entry, str) for entry in value):
         lines.append(name + ":")
         for entry in value:
-            lines.extend(_quote(entry))
+            lines.extend(quote_untrusted(entry))
     else:
         lines.append(name + ", as saved:")
-        lines.extend(_quote(_json_text(value)))
+        lines.extend(quote_untrusted(_json_text(value)))
 
 
 def _header(run_id, run, notes):
@@ -754,7 +794,7 @@ def _header(run_id, run, notes):
     question = package.get("question") if isinstance(package, dict) else None
     if isinstance(question, str):
         lines.append("Question:")
-        lines.extend(_quote(question))
+        lines.extend(quote_untrusted(question))
     else:
         lines.append(NO_QUESTION)
     return lines + list(notes)
@@ -770,7 +810,7 @@ def _matches(item, *names):
 def _no_match(section, items):
     lines = [NO_ITEM_MATCH.format(section=section)]
     for name in items:
-        lines.extend(_quote(name))
+        lines.extend(quote_untrusted(name))
     return lines
 
 
@@ -947,7 +987,7 @@ def _render_answers(run, item, section):
                 lines.append("chairman fields: none")
             else:
                 lines.append("chairman fields, as saved:")
-                lines.extend(_quote(_json_text(fields)))
+                lines.extend(quote_untrusted(_json_text(fields)))
             _put(lines, "chairman fields reason", chairman.get("fields_reason"))
             _put(lines, "chairman failure reason", chairman.get("reason"))
     if not shown:
@@ -1094,7 +1134,7 @@ def _render_confidence(run, item, section):
     _put(lines, "limited by", record.get("limited_by"))
     _put(lines, "sentence", record.get("sentence"))
     lines.append("The full confidence record, as saved:")
-    lines.extend(_quote(_json_text(record)))
+    lines.extend(quote_untrusted(_json_text(record)))
     return lines, []
 
 
@@ -1112,8 +1152,8 @@ RENDERERS = {
 # -- The size limit --------------------------------------------------------
 
 
-def _units(text):
-    """Length in UTF-16 code units (a lone surrogate counts as one)."""
+def count_units(text):
+    """Length of `text` in UTF-16 code units (a lone surrogate counts as one)."""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
@@ -1127,12 +1167,14 @@ def _cut(text, budget):
     return text
 
 
-def _fit(text, limit, items):
-    """`text` itself, or its cut prefix plus a sentence, within `limit` units."""
-    total = _units(text)
+def fit_to_limit(text, limit, items):
+    """`text` itself when it is at most `limit` UTF-16 code units; otherwise
+    its cut prefix plus the cut sentence, which lists `items` (the names that
+    can be asked for one at a time) when they fit, all within `limit`."""
+    total = count_units(text)
     if total <= limit:
         return text
-    names = [line for name in items for line in _quote(name)]
+    names = [line for name in items for line in quote_untrusted(name)]
 
     def tail(kept, variant):
         sentence = CUT_SENTENCE.format(kept=kept, total=total)
@@ -1145,12 +1187,12 @@ def _fit(text, limit, items):
     for variant in (("names", "count") if items else ("none",)):
         # The sentence quoting `limit` is never shorter than the one quoting
         # the kept size, so the budget computed with it always holds.
-        budget = limit - _units(tail(limit, variant))
+        budget = limit - count_units(tail(limit, variant))
         if budget < 0:
             continue
         head = _cut(text, budget)
         last = head.rsplit("\n", 1)[-1]
         if last and QUOTE_PREFIX.startswith(last) and last != QUOTE_PREFIX:
             head = head[:len(head) - len(last)]
-        return head + tail(_units(head), variant)
+        return head + tail(count_units(head), variant)
     return _cut(text, limit)
