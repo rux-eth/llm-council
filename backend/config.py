@@ -1,26 +1,381 @@
-"""Configuration for the LLM Council."""
+"""Settings for the LLM Council plugin, and the model-id check.
 
+This module is the one place that knows each setting's key, kind, default and
+bounds (the SETTINGS table). The plugin manifest repeats them in its
+userConfig and in the tool server's env block, and a test fails on any
+difference. Adding a setting means adding one row to SETTINGS and the same
+option to the manifest.
+
+Nothing is read when the module is imported. The caller passes the process
+environment (or any mapping) to load_config:
+
+    load_config(environ) -> Config        raises ConfigError
+
+Claude Code hands each option to the plugin's processes as text in the
+variable CLAUDE_PLUGIN_OPTION_<KEY in upper case>. A number arrives as plain
+decimal text ("0.75", "2"), a true/false option as "true" or "false", a list
+of model ids joined by commas with no space, and a path exactly as typed,
+with no "~" expanded. Hook processes see only options that have a stored
+value, so a missing, empty or unsubstituted ("${user_config.") variable means
+"use this module's default".
+
+Loading succeeds without the API key, because the free details tool needs
+none. The Config object and every error message keep the key's value out of
+their text.
+
+check_model_ids compares every configured model id with the public model
+list that the caller already fetched through backend/openrouter.py, and hands
+that same list back for later use.
+"""
+
+import dataclasses
+import math
 import os
-from dotenv import load_dotenv
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
-load_dotenv()
+from .council import LABEL_LETTERS, STRUCTURAL_MIN_ANSWERS
 
-# OpenRouter API key
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+OPTION_ENV_PREFIX = "CLAUDE_PLUGIN_OPTION_"
+UNSUBSTITUTED_MARKER = "${user_config."
 
-# Council members - list of OpenRouter model identifiers
-COUNCIL_MODELS = [
-    "openai/gpt-5.1",
-    "google/gemini-3-pro-preview",
-    "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4",
-]
+# Kinds of setting. The manifest declares a model list as a "string" option
+# with "multiple": true, an integer as a "number", and a path as a "string".
+KIND_SECRET = "secret"
+KIND_STRING = "string"
+KIND_MODEL_LIST = "model_list"
+KIND_NUMBER = "number"
+KIND_INTEGER = "integer"
+KIND_BOOLEAN = "boolean"
+KIND_PATH = "path"
 
-# Chairman model - synthesizes final response
-CHAIRMAN_MODEL = "google/gemini-3-pro-preview"
+# How to fix a value, appended to every refusal.
+FIX_HINT = "Change it in the plugin's settings for llm-council."
 
-# OpenRouter API endpoint
-OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-# Data directory for conversation storage
-DATA_DIR = "data/conversations"
+@dataclasses.dataclass(frozen=True)
+class Setting:
+    """One setting. `minimum` and `maximum` are inclusive; `above` is a lower
+    bound the value must exceed (the manifest's "min" carries it, so the
+    settings dialog lets that exact value through and this module refuses it).
+    """
+
+    key: str
+    kind: str
+    default: Any = None
+    minimum: Any = None
+    maximum: Any = None
+    above: Any = None
+    sensitive: bool = False
+    required: bool = False
+
+
+SETTINGS = (
+    Setting("openrouter_api_key", KIND_SECRET, sensitive=True, required=True),
+    Setting("council_models", KIND_MODEL_LIST, default=(
+        "openai/gpt-6.2-astra",
+        "google/gemini-4-argon",
+        "anthropic/claude-sonnet-5.5",
+        "x-ai/grok-4.7",
+    )),
+    Setting("chairman_model", KIND_STRING, default="google/gemini-4-argon"),
+    # No default: an unset checker model is the chairman's id.
+    Setting("checker_model", KIND_STRING),
+    Setting("checker_max_passes", KIND_INTEGER, default=2, minimum=1, maximum=3),
+    Setting("staleness_days", KIND_INTEGER, default=30, minimum=0),
+    Setting("per_run_limit_usd", KIND_NUMBER, default=2.0, above=0),
+    Setting("monthly_limit_usd", KIND_NUMBER, default=20.0, above=0),
+    Setting("save_runs", KIND_BOOLEAN, default=True),
+    Setting("runs_dir", KIND_PATH, default="~/.llm-council/runs"),
+    # The upper bound is the number of council models, checked after decoding.
+    Setting("min_answers", KIND_INTEGER, default=3, minimum=STRUCTURAL_MIN_ANSWERS),
+    Setting("request_timeout_seconds", KIND_NUMBER, default=120.0, above=0),
+    # Always a positive whole number: the cap cannot be switched off.
+    Setting("max_output_tokens", KIND_INTEGER, default=8000, minimum=1),
+)
+
+SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}
+
+# Labels run from A to Z, so a lineup holds at most this many models.
+MAX_COUNCIL_MODELS = len(LABEL_LETTERS)
+
+# Plain decimal text in ASCII digits: no exponent, no underscores, no words.
+_DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\Z")
+
+
+# -- Errors ----------------------------------------------------------------
+
+
+class InvalidValue(ValueError):
+    """A decoder's refusal: the text is a predicate such as "must be true or
+    false", completed into a sentence by the caller that knows the setting.
+    It never contains the value itself."""
+
+
+class ConfigError(ValueError):
+    """One or more settings are unusable. `problems` holds (key, sentence)
+    pairs; the text joins the sentences. No value is ever quoted."""
+
+    def __init__(self, problems):
+        self.problems = tuple(problems)
+        super().__init__(" ".join(sentence for _, sentence in self.problems))
+
+
+def _sentence(key, predicate):
+    return "The setting %s %s. %s" % (key, predicate, FIX_HINT)
+
+
+# -- Raw reading -----------------------------------------------------------
+
+
+def env_name(key):
+    """The variable that carries `key`: CLAUDE_PLUGIN_OPTION_<KEY>."""
+    return OPTION_ENV_PREFIX + key.upper()
+
+
+def read_raw(environ, key):
+    """The setting's text, or None when it is unset: missing, empty or only
+    whitespace, or still holding an unsubstituted ${user_config...} template."""
+    text = environ.get(env_name(key))
+    if text is None or not text.strip() or UNSUBSTITUTED_MARKER in text:
+        return None
+    return text
+
+
+# -- Decoders (text to value, one per kind) --------------------------------
+
+
+def decode_secret(text):
+    return text
+
+
+def decode_string(text):
+    return text.strip()
+
+
+def decode_number(text):
+    stripped = text.strip()
+    if not _DECIMAL_TEXT.match(stripped):
+        raise InvalidValue("must be a number written in plain decimal digits, such as 2.5")
+    value = float(stripped)
+    if not math.isfinite(value):
+        raise InvalidValue("is too large to be read as a number")
+    return value
+
+
+def decode_integer(text):
+    stripped = text.strip()
+    if not _DECIMAL_TEXT.match(stripped):
+        raise InvalidValue("must be a whole number written in plain digits, such as 3")
+    value = float(stripped)
+    if not math.isfinite(value):
+        raise InvalidValue("is too large to be read as a number")
+    if not value.is_integer():
+        raise InvalidValue("must be a whole number written in plain digits, such as 3")
+    # The value is finite, so after leading zeros the whole part has at most a
+    # few hundred digits: int() reads it the same on every supported Python.
+    whole = stripped.split(".", 1)[0]
+    negative = whole.startswith("-")
+    digits = whole.lstrip("+-").lstrip("0") or "0"
+    number = int(digits)
+    return -number if negative else number
+
+
+def decode_boolean(text):
+    stripped = text.strip()
+    if stripped == "true":
+        return True
+    if stripped == "false":
+        return False
+    raise InvalidValue("must be true or false")
+
+
+def decode_model_list(text):
+    """Model ids joined by commas. A model id cannot contain a comma."""
+    items = tuple(item.strip() for item in text.split(","))
+    if any(not item for item in items):
+        raise InvalidValue(
+            "has an empty entry; list model ids separated by commas, with an id "
+            "between every two commas and none after the last")
+    if len(set(items)) != len(items):
+        raise InvalidValue("lists the same model id more than once; list each model once")
+    if len(items) > MAX_COUNCIL_MODELS:
+        raise InvalidValue("lists more than %d model ids; list at most %d"
+                           % (MAX_COUNCIL_MODELS, MAX_COUNCIL_MODELS))
+    return items
+
+
+def decode_path(text, environ):
+    """Expand a leading "~" (from the mapping's HOME when it has one) and
+    return the absolute, normalised path. A relative path is refused, because
+    the plugin's processes do not share a working folder."""
+    if text == "~" or text.startswith("~/"):
+        home = environ.get("HOME") or os.path.expanduser("~")
+        expanded = home + text[1:]
+    else:
+        expanded = os.path.expanduser(text)
+    if not os.path.isabs(expanded):
+        raise InvalidValue("must be an absolute folder path, or one that starts with ~/")
+    return os.path.normpath(expanded)
+
+
+_DECODERS = {
+    KIND_SECRET: decode_secret,
+    KIND_STRING: decode_string,
+    KIND_MODEL_LIST: decode_model_list,
+    KIND_NUMBER: decode_number,
+    KIND_INTEGER: decode_integer,
+    KIND_BOOLEAN: decode_boolean,
+}
+
+
+def _decode(setting, text, environ):
+    if setting.kind == KIND_PATH:
+        return decode_path(text, environ)
+    return _DECODERS[setting.kind](text)
+
+
+def _check_bounds(setting, value):
+    low, high, above = setting.minimum, setting.maximum, setting.above
+    if low is not None and high is not None and not low <= value <= high:
+        raise InvalidValue("must be from %s to %s" % (low, high))
+    if low is not None and value < low:
+        raise InvalidValue("must be at least %s" % low)
+    if high is not None and value > high:
+        raise InvalidValue("must be at most %s" % high)
+    if above is not None and not value > above:
+        raise InvalidValue("must be greater than %s" % above)
+
+
+# -- The config object -----------------------------------------------------
+
+
+def _config_fields():
+    fields = []
+    for setting in SETTINGS:
+        # The key never appears in repr() or str().
+        fields.append((setting.key, Any, dataclasses.field(repr=not setting.sensitive)))
+    return fields
+
+
+Config = dataclasses.make_dataclass(
+    "Config",
+    _config_fields(),
+    frozen=True,
+    namespace={
+        "__doc__": "Every setting, decoded and checked. Built by load_config.",
+        "has_api_key": property(lambda self: self.openrouter_api_key is not None),
+    },
+)
+Config.__module__ = __name__
+
+
+def load_config(environ):
+    """Read, decode and check every setting from `environ` (a mapping)."""
+    values = {}
+    problems = []
+    for setting in SETTINGS:
+        text = read_raw(environ, setting.key)
+        try:
+            if text is None:
+                if setting.kind == KIND_PATH and setting.default is not None:
+                    value = decode_path(setting.default, environ)
+                else:
+                    value = setting.default
+            else:
+                value = _decode(setting, text, environ)
+                if value is not None:
+                    _check_bounds(setting, value)
+        except InvalidValue as exc:
+            problems.append((setting.key, _sentence(setting.key, exc)))
+            continue
+        values[setting.key] = value
+
+    if values.get("checker_model") is None and "checker_model" in values:
+        values["checker_model"] = values.get("chairman_model")
+
+    models = values.get("council_models")
+    answers = values.get("min_answers")
+    if models is not None and answers is not None and answers > len(models):
+        problems.append(("min_answers", _sentence(
+            "min_answers",
+            "is more than the number of model ids in council_models (%d); set it to a "
+            "whole number from %d to that number, or add models to council_models"
+            % (len(models), STRUCTURAL_MIN_ANSWERS))))
+
+    if problems:
+        raise ConfigError(problems)
+    return Config(**values)
+
+
+# -- The model-id check ----------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelIdCheck:
+    """The result of comparing the configured ids with the public model list.
+
+    checked: False when the list could not be fetched; then `failure` is the
+      client's Failure and nothing was compared.
+    ok: True only when the list was checked and every id is in it.
+    missing: configured ids not in the list, in configured order.
+    models: the parsed list as handed in, for later use (None when unchecked).
+    message: full sentences for the reader.
+    """
+
+    checked: bool
+    ok: bool
+    missing: Tuple[str, ...]
+    models: Optional[List[Dict[str, Any]]]
+    failure: Any
+    message: str
+
+
+def _model_settings(config):
+    """(model id, setting key) pairs in configured order: council, chairman, checker."""
+    pairs = [(model_id, "council_models") for model_id in config.council_models]
+    pairs.append((config.chairman_model, "chairman_model"))
+    pairs.append((config.checker_model, "checker_model"))
+    return pairs
+
+
+def configured_model_ids(config):
+    """Every configured model id, each once, in configured order."""
+    seen = []
+    for model_id, _ in _model_settings(config):
+        if model_id not in seen:
+            seen.append(model_id)
+    return tuple(seen)
+
+
+def check_model_ids(config, listing):
+    """Compare the configured ids with `listing`, a ModelListResult from
+    openrouter.list_models. Ids match only as exact strings: the list also
+    holds suffixed variants such as "vendor/model:batch". Makes no call."""
+    if not listing.ok:
+        reason = listing.failure.message if listing.failure is not None else ""
+        message = ("OpenRouter's public model list could not be fetched, so the configured "
+                   "model ids were not checked and no paid call should be made. %s"
+                   % reason).strip()
+        return ModelIdCheck(checked=False, ok=False, missing=(), models=None,
+                            failure=listing.failure, message=message)
+
+    listed = {entry["id"] for entry in listing.models}
+    sources = {}
+    for model_id, key in _model_settings(config):
+        names = sources.setdefault(model_id, [])
+        if key not in names:
+            names.append(key)
+    missing = tuple(model_id for model_id in configured_model_ids(config)
+                    if model_id not in listed)
+    if not missing:
+        message = ("All %d configured model ids are in OpenRouter's public model list."
+                   % len(configured_model_ids(config)))
+    else:
+        message = " ".join(
+            "The model id %s (in %s) is not in OpenRouter's public model list; correct "
+            "the setting to a listed id, including any suffix after a colon."
+            % (model_id, " and ".join(sources[model_id]))
+            for model_id in missing)
+    return ModelIdCheck(checked=True, ok=not missing, missing=missing,
+                        models=listing.models, failure=None, message=message)

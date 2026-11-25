@@ -48,7 +48,6 @@ DEPENDENCY_MANIFESTS = (
 KEPT_FILES_UNCHANGED_FROM_UPSTREAM = {
     ".gitignore": "4c2041a5424645fd351a19e5f6acdce8a4d9a369",
     "backend/__init__.py": "659fe163a7a3210ffc083e83f67d204686051eee",
-    "backend/config.py": "a9cf7c473e78e33c44231bf6581005f2147f1210",
     "backend/storage.py": "180111da4ce413573425133b291f3076f8b0d5a4",
 }
 

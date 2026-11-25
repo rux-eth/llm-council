@@ -6,6 +6,8 @@ This is a work in progress. It is not usable yet.
 
 The council stages in `backend/council.py` now run as plain functions that validate every ranking and record every call, but nothing calls them yet.
 
+Settings are read in `backend/config.py`, which holds every setting's default and limits and refuses a value it cannot use with a sentence that names the setting. The same file checks every configured model id against OpenRouter's public model list before a run, so a retired or misspelled id is caught before any paid call.
+
 A context checker reads each question's context before the council runs, and it can pass context that is still missing something, so a clean check is weak evidence that the context is complete.
 
 ## Credit

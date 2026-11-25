@@ -348,7 +348,9 @@ class TestManifest(unittest.TestCase):
         options = load_manifest()["userConfig"]
         self.assertEqual(set(options), {
             "openrouter_api_key", "council_models", "chairman_model",
-            "per_run_limit_usd", "save_runs", "runs_dir",
+            "checker_model", "checker_max_passes", "staleness_days",
+            "per_run_limit_usd", "monthly_limit_usd", "save_runs", "runs_dir",
+            "min_answers", "request_timeout_seconds", "max_output_tokens",
         })
         key = options["openrouter_api_key"]
         self.assertEqual(key["type"], "string")
@@ -711,9 +713,16 @@ class TestTools(ServerTestCase):
         self.assertEqual(report["options"], {
             "council_models": '["a/b","c/d"]',
             "chairman_model": None,
+            "checker_model": None,
+            "checker_max_passes": None,
+            "staleness_days": None,
             "per_run_limit_usd": "2.5",
+            "monthly_limit_usd": None,
             "save_runs": "true",
             "runs_dir": "",
+            "min_answers": None,
+            "request_timeout_seconds": None,
+            "max_output_tokens": None,
         })
         self.assertEqual(report["sys_executable"], sys.executable)
         self.assertIsInstance(report["sys_version"], str)
