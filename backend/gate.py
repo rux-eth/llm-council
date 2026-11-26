@@ -30,12 +30,14 @@ sentence, never None. Standard library only.
 """
 
 import dataclasses
+import errno
 import hashlib
 import hmac
 import json
 import math
 import os
 import re
+import stat
 import threading
 import time
 from typing import Optional
@@ -316,7 +318,14 @@ def ensure_gate_folder(environ):
         raise GateStateError("the plugin's data folder is not set")
     folder = os.path.join(data_dir, GATE_SUBFOLDER)
     os.makedirs(folder, mode=FOLDER_MODE, exist_ok=True)
-    os.chmod(folder, FOLDER_MODE)
+    # Opened without following a link, so a symbolic link at the folder's name
+    # raises OSError instead of being followed, and the mode is set on the
+    # folder that was opened, never on a link's target.
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, FOLDER_MODE)
+    finally:
+        os.close(fd)
     return folder
 
 
@@ -341,6 +350,24 @@ def write_record(folder, kind, ids, body, gate_key):
             pass
         raise
     return final
+
+
+def _read_regular_file(path):
+    """The bytes of the regular file at path. It is opened without blocking
+    and without following a link, so anything else at the name (a FIFO, a
+    directory, a symbolic link, a device) raises OSError at once, as an
+    unreadable record. A missing name raises FileNotFoundError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        is_regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not is_regular:
+        os.close(fd)
+        raise OSError(errno.EINVAL, "a gate record name holds something other than a regular file")
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read()
 
 
 def _verified_body(data, gate_key):
@@ -371,8 +398,7 @@ def read_record(folder, kind, ids, gate_key, identity, lifetime, now):
     None. An OSError other than a missing file is raised to the caller."""
     path = os.path.join(folder, record_name(kind, ids))
     try:
-        with open(path, "rb") as handle:
-            data = handle.read()
+        data = _read_regular_file(path)
     except FileNotFoundError:
         return STATUS_ABSENT, None
     body = _verified_body(data, gate_key)
@@ -462,8 +488,13 @@ def _clean_one(folder, name, kind, suffix, gate_key, now):
         if _older_than(path, _upper_bound(KIND_RUN), now):
             os.unlink(path)
         return
-    with open(path, "rb") as handle:
-        body = _verified_body(handle.read(), gate_key)
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        # Not a regular file: unreadable, so it goes by its own modification time
+        # (a directory cannot be unlinked, and a link goes without its target).
+        if _older_than(path, bound, now):
+            os.unlink(path)
+        return
+    body = _verified_body(_read_regular_file(path), gate_key)
     if body is not None and body.get(F_KIND) == kind and _is_whole(body.get(F_ISSUED)):
         if now - body[F_ISSUED] > bound:
             os.unlink(path)

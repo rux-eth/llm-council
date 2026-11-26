@@ -13,6 +13,7 @@ before calling its main function.
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,8 @@ import test_mcp_server as server_tests  # noqa: E402
 from test_gate import (  # noqa: E402
     FAKE_KEY, OTHER_KEY, KEY_40, KEY_41, SESSION_A, SESSION_B, PROMPT_1, RUN_1, RUN_2,
     TOOL_USE_1, TOOL_USE_2, START, CHECK, RUN, Clock, expected_gate_key, expected_name,
-    pending_body, put_record, read_doc, run_body, ticket_body,
+    pending_body, put_record, put_record_with_tag, read_doc, right_tag, run_body, ticket_body,
+    wrong_tags,
 )
 
 HOOK_PATH = os.path.join(REPO_ROOT, "hooks", "gate.py")
@@ -136,7 +138,7 @@ class HookCase(unittest.TestCase):
         env = self.env(key)
         return gate.ServerGate(env) if clock is None else gate.ServerGate(env, clock=clock)
 
-    def run_hook(self, args, payload, env=None, setup=None):
+    def run_hook(self, args, payload, env=None, setup=None, timeout=60):
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
         if setup is None:
             command = [sys.executable, "-I", HOOK_PATH] + args
@@ -144,7 +146,7 @@ class HookCase(unittest.TestCase):
             command = [sys.executable, "-I", "-c", HOOK_DRIVER, HOOK_PATH,
                        json.dumps(dict(setup, args=args))]
         proc = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=self.env() if env is None else env, cwd=self.data, timeout=60)
+                              env=self.env() if env is None else env, cwd=self.data, timeout=timeout)
         self.assert_no_secret(proc.stdout + proc.stderr)
         return proc
 
@@ -154,8 +156,8 @@ class HookCase(unittest.TestCase):
                        gate_key, gate_key.hex().encode("ascii")):
             self.assertNotIn(secret, blob)
 
-    def decide(self, payload, env=None, args=("pre-tool-use",), setup=None):
-        proc = self.run_hook(list(args), payload, env, setup)
+    def decide(self, payload, env=None, args=("pre-tool-use",), setup=None, timeout=60):
+        proc = self.run_hook(list(args), payload, env, setup, timeout)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stderr, b"")
         output = json.loads(proc.stdout.decode("utf-8"))
@@ -634,6 +636,120 @@ class TestGatedNamesAtTheServer(HookCase):
         module = server_tests.load_server_module()
         self.assertEqual(tuple(module.GATED_TOOL_NAMES), tuple(gate.GATED_TOOLS))
         self.assertEqual(module.GATED_HANDLERS, {})
+
+
+class TestNearlyRightTagsAtTheHook(HookCase):
+    def test_pending_authorization_with_a_nearly_right_tag_asks(self):
+        body = pending_body(SESSION_A, PROMPT_1, int(time.time()))
+        for index, (label, tag) in enumerate(wrong_tags(body)):
+            put_record_with_tag(self.folder, "pending", [SESSION_A, PROMPT_1], body, tag)
+            decision = self.decide(pre_input(START, tool_use_id="toolu_tag_%d" % index))
+            self.assertEqual(decision, ("ask", gate.REASON_MODEL_STARTED), label)
+            self.assertFalse(os.path.exists(self.pending_path() + ".used"), label)
+        # The same body with its right tag is a typed authorization.
+        put_record_with_tag(self.folder, "pending", [SESSION_A, PROMPT_1], body, right_tag(body))
+        self.assertEqual(self.decide(pre_input(START, tool_use_id=TOOL_USE_2))[0], "allow")
+
+    def test_run_record_with_a_nearly_right_tag_is_denied(self):
+        body = run_body(RUN_1, SESSION_A, int(time.time()))
+        for index, (label, tag) in enumerate(wrong_tags(body)):
+            put_record_with_tag(self.folder, "run", [RUN_1], body, tag)
+            decision, reason = self.decide(pre_input(CHECK, run_id=RUN_1,
+                                                     tool_use_id="toolu_tag_%d" % index))
+            self.assertEqual((decision, reason), ("deny", gate.REASON_UNKNOWN_RUN), label)
+            self.assertEqual(self.tickets(), [], label)
+        put_record_with_tag(self.folder, "run", [RUN_1], body, right_tag(body))
+        self.assertEqual(self.decide(pre_input(CHECK, run_id=RUN_1))[0], "allow")
+
+
+class TestPendingIdentityAtTheHook(HookCase):
+    def test_pending_of_another_prompt_copied_to_the_asked_name_asks(self):
+        self.expand(expansion_input(prompt=PROMPT_2))
+        shutil.copyfile(self.pending_path(prompt=PROMPT_2), self.pending_path())
+        self.assertEqual(self.decide(pre_input(START)), ("ask", gate.REASON_MODEL_STARTED))
+        self.assertFalse(os.path.exists(self.pending_path() + ".used"))
+        # The copied record was valid and unused for its own prompt.
+        self.assertEqual(self.decide(pre_input(START, prompt=PROMPT_2, tool_use_id=TOOL_USE_2))[0],
+                         "allow")
+
+    def test_pending_of_another_session_copied_to_the_asked_name_asks(self):
+        # Same prompt id, other session: only the session id tells them apart.
+        self.expand(expansion_input(session=SESSION_B))
+        shutil.copyfile(self.pending_path(session=SESSION_B), self.pending_path())
+        self.assertEqual(self.decide(pre_input(START)), ("ask", gate.REASON_MODEL_STARTED))
+        self.assertFalse(os.path.exists(self.pending_path() + ".used"))
+        self.assertEqual(self.decide(pre_input(START, session=SESSION_B, tool_use_id=TOOL_USE_2))[0],
+                         "allow")
+
+
+class TestNonRegularRecordNamesAtTheHook(HookCase):
+    FORMS = ("fifo", "directory", "symbolic link")
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.folder)
+        self.outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.outside, True)
+
+    def place(self, form, kind, ids, body):
+        path = os.path.join(self.folder, expected_name(kind, ids))
+        if form == "fifo":
+            os.mkfifo(path, 0o600)
+        elif form == "directory":
+            os.mkdir(path)
+        else:
+            os.symlink(put_record(self.outside, kind, ids, body), path)
+        return path
+
+    def quick_decision(self, payload):
+        # A hook that blocks on a record name fails here after 10 seconds.
+        return self.decide(payload, timeout=10)
+
+    def test_pending_name(self):
+        for index, form in enumerate(self.FORMS):
+            prompt = "prompt-form-%d" % index
+            path = self.place(form, "pending", [SESSION_A, prompt],
+                              pending_body(SESSION_A, prompt, int(time.time())))
+            decision, _ = self.quick_decision(pre_input(START, prompt=prompt,
+                                                        tool_use_id="toolu_form_%d" % index))
+            self.assertIn(decision, ("ask", "deny"), form)
+            self.assertFalse(os.path.lexists(path + ".used"), form)
+        self.assertEqual(len(os.listdir(self.outside)), 1)
+
+    def test_run_name(self):
+        for index, form in enumerate(self.FORMS):
+            run_id = "run-form-%d" % index
+            self.place(form, "run", [run_id], run_body(run_id, SESSION_A, int(time.time())))
+            decision, _ = self.quick_decision(pre_input(CHECK, run_id=run_id,
+                                                        tool_use_id="toolu_form_%d" % index))
+            self.assertEqual(decision, "deny", form)
+            self.assertEqual(self.tickets(), [], form)
+
+    def test_ticket_name(self):
+        for index, form in enumerate(self.FORMS):
+            tool_use_id = "toolu_form_%d" % index
+            self.place(form, "ticket", [tool_use_id],
+                       ticket_body(tool_use_id, START, SESSION_A, int(time.time())))
+            decision, _ = self.quick_decision(pre_input(START, tool_use_id=tool_use_id))
+            self.assertIn(decision, ("ask", "deny"), form)
+
+
+class TestLinkedGateFolderAtTheHook(HookCase):
+    def test_a_gate_folder_that_is_a_link_is_refused_and_not_followed(self):
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        os.chmod(outside, 0o755)
+        open(os.path.join(outside, "keep.txt"), "w").close()
+        # A valid run record of this session: followed, it would allow the check.
+        put_record(outside, "run", [RUN_1], run_body(RUN_1, SESSION_A, int(time.time())))
+        before = sorted(os.listdir(outside))
+        os.symlink(outside, self.folder)
+        self.assertEqual(self.decide(pre_input(CHECK, run_id=RUN_1))[0], "deny")
+        self.assertEqual(self.decide(pre_input(START, tool_use_id=TOOL_USE_2))[0], "deny")
+        self.expand(expansion_input())
+        self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o755)
+        self.assertEqual(sorted(os.listdir(outside)), before)
+        self.assertTrue(os.path.islink(self.folder))
 
 
 if __name__ == "__main__":

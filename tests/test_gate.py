@@ -943,5 +943,195 @@ class TestReadme(unittest.TestCase):
         self.assertNotIn("—", text)
 
 
+# -- Tags of the wrong length or nearly right --------------------------------
+
+
+def put_record_with_tag(folder, kind, ids, body, tag):
+    """Write a record with a valid body and the tag given here."""
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    path = os.path.join(folder, expected_name(kind, ids))
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"body": body, "tag": tag}, handle)
+    return path
+
+
+def right_tag(body, api_key=FAKE_KEY):
+    return hmac.new(expected_gate_key(api_key), canonical(body), hashlib.sha256).hexdigest()
+
+
+def wrong_tags(body, api_key=FAKE_KEY):
+    """(label, tag) pairs that are each one small step from the right tag."""
+    right = right_tag(body, api_key)
+    # The right tag is 64 lowercase hex characters; the changed last character
+    # is "0", or "1" when the right one is already "0".
+    changed = right[:-1] + ("1" if right[-1] == "0" else "0")
+    return [
+        ("empty", ""),                                   # 0 characters
+        ("without its last character", right[:-1]),      # 63 characters
+        ("last character changed", changed),             # 64 characters, one differs
+        ("plus one character", right + "0"),             # 65 characters
+        ("first 16 characters only", right[:16]),        # 16 characters
+        ("null", None),
+        ("a number", 0),
+        ("a list holding the right tag", [right]),
+    ]
+
+
+class TestNearlyRightTags(GateCase):
+    def test_ticket_with_a_nearly_right_tag_is_refused(self):
+        body = ticket_body(TOOL_USE_1, START, SESSION_A, self.base)
+        server = self.server()
+        for label, tag in wrong_tags(body):
+            put_record_with_tag(self.folder, "ticket", [TOOL_USE_1], body, tag)
+            self.assertEqual(server.consume_ticket(START, TOOL_USE_1, None),
+                             gate.REFUSE_TICKET_INVALID, label)
+            self.assertEqual(self.markers(), [], label)
+        # The same body with its right tag is accepted, so the refusals above come from the tag.
+        put_record_with_tag(self.folder, "ticket", [TOOL_USE_1], body, right_tag(body))
+        self.assertIsInstance(server.consume_ticket(START, TOOL_USE_1, None), gate.TicketAccepted)
+
+    def test_run_record_with_a_nearly_right_tag_is_absent(self):
+        body = run_body(RUN_1, SESSION_A, self.base)
+        for index, (label, tag) in enumerate(wrong_tags(body)):
+            put_record_with_tag(self.folder, "run", [RUN_1], body, tag)
+            tool_use_id = "toolu_tag_%d" % index
+            self.put_ticket(tool_use_id, CHECK, run_id=RUN_1)
+            server = self.server()
+            self.assertEqual(server.consume_ticket(CHECK, tool_use_id, RUN_1),
+                             gate.REFUSE_RUN_UNKNOWN, label)
+            self.assertEqual(server.record_pass(RUN_1), gate.REFUSE_RUN_UNKNOWN, label)
+            self.assertEqual(server.record_execution(RUN_1), gate.REFUSE_RUN_UNKNOWN, label)
+            self.assertIsNone(server.remembered(RUN_1), label)
+        self.assertEqual(self.markers(), [])
+        put_record_with_tag(self.folder, "run", [RUN_1], body, right_tag(body))
+        self.assertIs(self.server().record_pass(RUN_1), True)
+
+
+class TestRunIdentityInTheStricterRead(GateCase):
+    def test_record_of_another_run_under_this_name_is_refused(self):
+        # A valid record of RUN_2, signed with the right key, under RUN_1's file name.
+        put_record(self.folder, "run", [RUN_1], run_body(RUN_2, SESSION_A, self.base))
+        server = self.server()
+        self.assertEqual(server.record_pass(RUN_1), gate.REFUSE_RUN_UNKNOWN)
+        self.assertEqual(server.record_execution(RUN_1), gate.REFUSE_RUN_UNKNOWN)
+        self.assertIsNone(server.remembered(RUN_1))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, expected_name("run", [RUN_2]))))
+
+
+# -- Record names that are not regular files ---------------------------------
+
+FORMS = ("fifo", "directory", "symbolic link")
+
+
+class TestNonRegularRecordNames(GateCase):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.folder)
+        self.outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.outside, True)
+
+    def place(self, form, kind, ids, body):
+        """Put a non-regular entry at the record's name. The link points to a
+        valid record of the same name kept outside the gate folder."""
+        path = os.path.join(self.folder, expected_name(kind, ids))
+        if form == "fifo":
+            os.mkfifo(path, 0o600)
+        elif form == "directory":
+            os.mkdir(path)
+            open(os.path.join(path, "inside.txt"), "w").close()
+        else:
+            os.symlink(put_record(self.outside, kind, ids, body), path)
+        return path
+
+    def bounded(self, function, *args):
+        """Call in a thread so that a blocking open fails the test instead of stalling it."""
+        box = []
+        worker = threading.Thread(target=lambda: box.append(function(*args)), daemon=True)
+        worker.start()
+        worker.join(10)
+        self.assertFalse(worker.is_alive(), "the gate blocked on a record name")
+        return box[0]
+
+    def test_ticket_name(self):
+        for index, form in enumerate(FORMS):
+            tool_use_id = "toolu_form_%d" % index
+            self.place(form, "ticket", [tool_use_id],
+                       ticket_body(tool_use_id, START, SESSION_A, self.base))
+            server = self.server()
+            self.assertEqual(self.bounded(server.consume_ticket, START, tool_use_id, None),
+                             gate.REFUSE_STATE_UNREADABLE, form)
+            self.assertEqual(self.markers(), [], form)
+
+    def test_run_name(self):
+        for index, form in enumerate(FORMS):
+            run_id = "run-form-%d" % index
+            self.place(form, "run", [run_id], run_body(run_id, SESSION_A, self.base))
+            tool_use_id = "toolu_form_%d" % index
+            self.put_ticket(tool_use_id, CHECK, run_id=run_id)
+            server = self.server()
+            self.assertEqual(self.bounded(server.consume_ticket, CHECK, tool_use_id, run_id),
+                             gate.REFUSE_STATE_UNREADABLE, form)
+            self.assertEqual(self.bounded(server.create_run_record, run_id, SESSION_A, 2),
+                             gate.REFUSE_STATE_UNREADABLE, form)
+            self.assertEqual(self.bounded(server.record_pass, run_id),
+                             gate.REFUSE_STATE_UNREADABLE, form)
+            self.assertEqual(self.bounded(server.record_execution, run_id),
+                             gate.REFUSE_STATE_UNREADABLE, form)
+            # The lock is free afterwards: another run on the same instance goes ahead.
+            other = "run-other-%d" % index
+            self.assertIs(self.bounded(server.create_run_record, other, SESSION_A, 2), True, form)
+            self.assertIs(self.bounded(server.record_pass, other), True, form)
+        self.assertEqual(self.markers(), [])
+
+    def test_clean_up_returns_and_keeps_what_it_should(self):
+        placed = []
+        for index, form in enumerate(FORMS):
+            prompt = "prompt-form-%d" % index
+            placed.append((form, self.place(form, "pending", [SESSION_A, prompt],
+                                            pending_body(SESSION_A, prompt, self.base))))
+            placed.append((form, self.place(form, "run", ["run-form-%d" % index],
+                                            run_body("run-form-%d" % index, SESSION_A, self.base))))
+            placed.append((form, self.place(form, "ticket", ["toolu_form_%d" % index],
+                                            ticket_body("toolu_form_%d" % index, START, SESSION_A,
+                                                        self.base))))
+        gate_key = expected_gate_key(FAKE_KEY)
+        # Within the bounds nothing is removed.
+        self.bounded(gate.clean_up, self.folder, gate_key, self.clock())
+        for form, path in placed:
+            self.assertTrue(os.path.lexists(path), form)
+        # Past the larger bound (86,400 + 10 seconds) an unreadable entry may go by its own
+        # modification time, but a directory and its content, and a link's target, stay.
+        self.bounded(gate.clean_up, self.folder, gate_key, self.base + RUN_BOUND + 10)
+        for form, path in placed:
+            if form == "directory":
+                self.assertTrue(os.path.exists(os.path.join(path, "inside.txt")))
+        self.assertEqual(len(os.listdir(self.outside)), 3)
+
+
+class TestLinkedGateFolder(GateCase):
+    def test_a_gate_folder_that_is_a_link_is_refused_and_not_followed(self):
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        os.chmod(outside, 0o755)
+        open(os.path.join(outside, "keep.txt"), "w").close()
+        # A valid start ticket, and one issued past the ticket bound (3,600 + 10 seconds ago)
+        # that clean-up would remove if it ran there.
+        put_record(outside, "ticket", [TOOL_USE_1], ticket_body(TOOL_USE_1, START, SESSION_A, self.base))
+        put_record(outside, "ticket", [TOOL_USE_2],
+                   ticket_body(TOOL_USE_2, START, SESSION_A, self.base - TICKET_BOUND - 10))
+        before = sorted(os.listdir(outside))
+        os.makedirs(self.data, exist_ok=True)
+        os.symlink(outside, self.folder)
+        server = self.server()
+        self.assertEqual(server.consume_ticket(START, TOOL_USE_1, None), gate.REFUSE_STATE_UNREADABLE)
+        self.assertEqual(server.create_run_record(RUN_1, SESSION_A, 2), gate.REFUSE_STATE_UNREADABLE)
+        self.assertEqual(server.record_pass(RUN_1), gate.REFUSE_STATE_UNREADABLE)
+        self.assertEqual(server.record_execution(RUN_1), gate.REFUSE_STATE_UNREADABLE)
+        self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o755)
+        self.assertEqual(sorted(os.listdir(outside)), before)
+        self.assertTrue(os.path.islink(self.folder))
+
+
 if __name__ == "__main__":
     unittest.main()
