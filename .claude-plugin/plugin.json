@@ -159,6 +159,13 @@
       "description": "The longest text the details tool returns about a saved run; a longer one is cut, and single items can be asked for one at a time. A whole number of at least 2000.",
       "default": 40000,
       "min": 2000
+    },
+    "run_deadline_seconds": {
+      "type": "number",
+      "title": "Run deadline (seconds)",
+      "description": "How long one council run may go on before it stops starting new model calls. A call already under way finishes or times out on its own. It must be greater than 0.",
+      "default": 600,
+      "min": 0
     }
   },
   "mcpServers": {
@@ -190,7 +197,8 @@
         "CLAUDE_PLUGIN_OPTION_ESTIMATE_ANSWER_TOKENS": "${user_config.estimate_answer_tokens}",
         "CLAUDE_PLUGIN_OPTION_ESTIMATE_REASONING_MULTIPLIER": "${user_config.estimate_reasoning_multiplier}",
         "CLAUDE_PLUGIN_OPTION_ESTIMATE_BYTES_PER_TOKEN": "${user_config.estimate_bytes_per_token}",
-        "CLAUDE_PLUGIN_OPTION_DETAILS_MAX_CHARS": "${user_config.details_max_chars}"
+        "CLAUDE_PLUGIN_OPTION_DETAILS_MAX_CHARS": "${user_config.details_max_chars}",
+        "CLAUDE_PLUGIN_OPTION_RUN_DEADLINE_SECONDS": "${user_config.run_deadline_seconds}"
       }
     }
   }

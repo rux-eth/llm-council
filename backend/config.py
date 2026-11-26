@@ -112,6 +112,10 @@ SETTINGS = (
     # The longest text council_details returns, in UTF-16 code units. The
     # minimum leaves room for the first lines and the sentence a cut adds.
     Setting("details_max_chars", KIND_INTEGER, default=40000, minimum=2000),
+    # How long one council run may go on, counted from the start of the call.
+    # It is checked as each stage 1 or stage 2 call completes, never during
+    # the chairman's call; a call already in flight ends by its own timeout.
+    Setting("run_deadline_seconds", KIND_NUMBER, default=600.0, above=0),
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}

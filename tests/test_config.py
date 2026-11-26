@@ -60,6 +60,7 @@ EXPECTED_DEFAULTS = {
     "estimate_reasoning_multiplier": 3.0,
     "estimate_bytes_per_token": 4.0,
     "details_max_chars": 40000,
+    "run_deadline_seconds": 600.0,
 }
 ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
@@ -86,6 +87,7 @@ OVERRIDES = {
     "estimate_reasoning_multiplier": ("2.5", 2.5),
     "estimate_bytes_per_token": ("3.5", 3.5),
     "details_max_chars": ("5000", 5000),
+    "run_deadline_seconds": ("0.5", 0.5),
 }
 
 # Manifest form of each kind, written by hand from the plugins reference.
@@ -277,7 +279,7 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             min_answers="3", request_timeout_seconds="120", max_output_tokens="8000",
             ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
             estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
-            details_max_chars="40000",
+            details_max_chars="40000", run_deadline_seconds="600",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
             with self.subTest(key=key):
@@ -353,6 +355,9 @@ class TestInvalidValues(unittest.TestCase):
             ("request_timeout_seconds", {"request_timeout_seconds": "0"}),
             ("request_timeout_seconds", {"request_timeout_seconds": "-5"}),
             ("request_timeout_seconds", {"request_timeout_seconds": "inf"}),
+            ("run_deadline_seconds", {"run_deadline_seconds": "0"}),
+            ("run_deadline_seconds", {"run_deadline_seconds": "-5"}),
+            ("run_deadline_seconds", {"run_deadline_seconds": "soon"}),
             ("max_output_tokens", {"max_output_tokens": "0"}),
             ("max_output_tokens", {"max_output_tokens": "-8000"}),
             ("max_output_tokens", {"max_output_tokens": "1" * 5000}),
@@ -538,6 +543,8 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["estimate_bytes_per_token"]["default"], 4)
         self.assertEqual(options["details_max_chars"]["default"], 40000)
         self.assertEqual(options["details_max_chars"]["min"], 2000)
+        self.assertEqual(options["run_deadline_seconds"]["default"], 600)
+        self.assertEqual(options["run_deadline_seconds"]["min"], 0)
 
     def test_structure(self):
         manifest = load_manifest()
