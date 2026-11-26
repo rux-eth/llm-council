@@ -1,7 +1,7 @@
 """The context package: parse, validate, label, age and render.
 
-Implements the "Context package" part of the design (decision D7 and its
-D9 refinement). Standard library only; runs on Python 3.9 and later.
+Implements the "Context package" part of the design (source labels, references
+and staleness). Standard library only; runs on Python 3.9 and later.
 
 This module does not read settings. The staleness limit, the clock and the
 runs folder are supplied by the caller, which takes them from the plugin

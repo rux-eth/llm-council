@@ -1,4 +1,4 @@
-"""Tests for backend/checker.py: the context checker (decisions D6 and D9).
+"""Tests for backend/checker.py: the context checker.
 
 Standard library only. Runs on Python 3.9 and later. The only transport is
 the fake in tests/fake_openrouter.py: no network, no key, no spend. Every
@@ -554,7 +554,7 @@ class CheckerStateTests(unittest.TestCase):
 
 
 class StopAskingTests(unittest.TestCase):
-    """Q1: the two code rules, enforced in code, not in the prompt."""
+    """The two stop-asking rules, enforced in code, not in the prompt."""
 
     def test_marked_blocking_gap_stays_unresolved_whatever_a_later_pass_reports(self):
         a, b = gap("fact A", "user", True), gap("fact B", "file", True)
@@ -1031,7 +1031,7 @@ def edited(state, *edits):
 
 
 class DamagedStateTests(unittest.TestCase):
-    """Review R1 and R2: a damaged state is refused before any call; no pass is used."""
+    """A damaged state is refused before any call; no pass is used."""
 
     def base_state(self):
         # Pass 1 reports A (user, blocking) and B (file, not blocking). Pass 2,
@@ -1153,7 +1153,7 @@ class LaterPassMarkTests(unittest.TestCase):
 
 
 class UnexpectedErrorTests(unittest.TestCase):
-    """Review R4: an unexpected transport error is a recorded failed call."""
+    """An unexpected transport error is a recorded failed call."""
 
     DETAIL = "DETAIL-THAT-MUST-NOT-APPEAR"
 
@@ -1201,7 +1201,7 @@ class UnexpectedErrorTests(unittest.TestCase):
 
 
 class DuplicateKeyTests(unittest.TestCase):
-    """Review R5: a key given twice makes a reply malformed."""
+    """A key given twice makes a reply malformed."""
 
     def assert_malformed(self, content):
         fake = fo.FakeOpenRouter().script_chat(MODEL, text_reply(content))
@@ -1250,7 +1250,7 @@ def split_reply(first, second):
 
 
 class SecondLookLabelTests(unittest.TestCase):
-    """Review R6: a label may be written as in its heading, "Response A"."""
+    """A label may be written as in its heading, "Response A"."""
 
     def test_both_label_forms_are_accepted_and_returned_plain(self):
         fake = fo.FakeOpenRouter().script_chat(

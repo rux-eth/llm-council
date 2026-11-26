@@ -1,4 +1,4 @@
-"""Tests for backend/package.py: the context package (decision D7, D9).
+"""Tests for backend/package.py: the context package.
 
 Standard library only. Runs on Python 3.9 and later. Every fixture is
 synthetic and lives in a temporary folder made by the test. The clock is

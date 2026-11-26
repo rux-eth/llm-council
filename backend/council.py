@@ -255,7 +255,7 @@ lower_label: <yes or no: should the confidence label be lowered by one step>
 lower_reason: <one line, required when lower_label is yes>
 Positions count as distinct only when they are mutually incompatible, not merely different."""
 
-# -- The ranking grammar (D4) ---------------------------------------------
+# -- The ranking grammar --------------------------------------------------
 
 # Numbers in model text (ranking entries, the integer fields) are ASCII digits
 # only, and at most this many: no valid value needs more than two (the label
@@ -275,7 +275,7 @@ RANKING_ENTRY_LINE = re.compile(r"[ \t*]*([0-9]+)[.)](.*)")
 # "Response Quality" names no label.
 RANKING_LABEL = re.compile(r"\bResponse[ \t]+([A-Z])\b")
 
-# -- The chairman's fields (D8) -------------------------------------------
+# -- The chairman's fields ------------------------------------------------
 
 FIELDS_HEADER = re.compile(r"[ \t#*]*council[ \t]+fields[ \t*]*(?::[ \t*]*)?", re.IGNORECASE)
 # A field line: optional '*', '-' or spaces, a key, a colon, the value. The
@@ -580,7 +580,7 @@ def stage2_collect_reviews(rendering, answers, mapping, rng, caller):
     return reviews
 
 
-# -- Aggregation (D4) -----------------------------------------------------
+# -- Aggregation ----------------------------------------------------------
 
 def aggregate_rankings(answers, reviews):
     """Mean position of each answer over the valid rankings that contain it.

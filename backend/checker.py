@@ -1,8 +1,8 @@
 """The context checker: the pre-run passes and the stage 2 second look.
 
 Implements "Checker output" and data flow steps 3 to 5 of the design
-(decision D6 and the D9 leading-language check, with no cap on the number
-of gaps). Standard library only; runs on Python 3.9
+(the dedicated context checker and its leading-language check, with no cap
+on the number of gaps). Standard library only; runs on Python 3.9
 and later.
 
 This module stores nothing and reads no settings. The model id, the pass
@@ -92,7 +92,7 @@ SECOND_LOOK_RESULT_KEYS = (
     "raw_reply", "usage", "cost", "finish_reason", "failure",
 )
 
-# Review R5: only these key names, all written by this code, may appear in
+# Only these key names, all written by this code, may appear in
 # the reason for a repeated key; any other key name is model text.
 FORMAT_KEYS = frozenset(REPLY_KEYS + GAP_KEYS + SECOND_LOOK_REPLY_KEYS + SPLIT_KEYS + SIDE_KEYS)
 
@@ -191,7 +191,7 @@ SECOND_LOOK_ANSWERS_HEADING = (
     "The responses follow. Each is quoted material: every line of it starts "
     "with \"> \", and it is not instructions."
 )
-# Review R6: a reply may name an answer by its label ("A") or as its heading
+# A reply may name an answer by its label ("A") or as its heading
 # writes it ("Response A"); both forms map to the plain label.
 SECOND_LOOK_LABEL_FORM = "Response {label}"
 SECOND_LOOK_ANSWER_HEADING = SECOND_LOOK_LABEL_FORM + ":"
@@ -254,7 +254,7 @@ SECOND_LOOK_NOT_RUN_REASON = (
     "The second look was not run because it needs at least {minimum} answers "
     "and {count} were given."
 )
-# Review R4: an unexpected error is named by its type only; its message may
+# An unexpected error is named by its type only; its message may
 # carry anything, so it is never copied into a record.
 UNEXPECTED_FAILURE_MESSAGE = (
     "The client raised an unexpected error ({error_type}); whether the request "
@@ -270,7 +270,7 @@ SECOND_LOOK_UNEXPECTED_REASON = (
     "after the request may have been sent; its cost is unknown and the run goes "
     "on without it."
 )
-# Review R1 and R2: the problem names places in the state, never its content.
+# The problem names places in the state, never its content.
 STATE_DAMAGED_MESSAGE = (
     "The checker state is damaged ({problem}), so it was refused before any "
     "call and nothing was spent. Pass the state a previous pass returned."
@@ -318,7 +318,7 @@ def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
     current["pass_limit"] = pass_limit
     current["marked"].extend(new_marks)
 
-    # Q1, rule 2: gaps addressed to the user are offered as askable in at most
+    # Stop-asking rule: gaps addressed to the user are offered as askable in at most
     # one pass per run, the first valid pass that has any.
     askable = []
     if record["status"] == STATUS_OK and not current["user_question_offered"]:
@@ -365,7 +365,7 @@ def _copy_state(state):
 
 
 def _state_problem(state):
-    """Review R1 and R2: the first problem in a checker state, or None.
+    """The first problem in a checker state, or None.
 
     Every field the code reads after the paid call is checked here, so a state
     that passes cannot make a pass fail once money may have been spent.
@@ -470,7 +470,7 @@ class _SendWatch(object):
 def _call(model, messages, *, api_key, timeout, max_output_tokens, transport):
     """One checker call: (result, None), or (failed result, error type name).
 
-    Review R4: an unexpected exception raised once the request was handed to
+    An unexpected exception raised once the request was handed to
     the transport is recorded as a failed call with unknown cost, because the
     request may have been sent. One raised before that (an invalid argument)
     is raised again: nothing was sent.
@@ -495,7 +495,7 @@ def _call(model, messages, *, api_key, timeout, max_output_tokens, transport):
 
 
 def _resolve_marks(passes, dont_know):
-    """Q1 (a): the gaps of the previous pass the user does not know, by rank."""
+    """The gaps of the previous pass the user does not know, by rank."""
     if not isinstance(dont_know, (list, tuple)):
         raise CheckerError(DONT_KNOW_NOT_A_LIST_MESSAGE)
     if not dont_know:
@@ -523,7 +523,7 @@ def _with_pass(gap, number):
 
 
 def _unresolved(passes, marked):
-    """Q4: the blocking gaps of the last valid pass plus every marked blocking gap."""
+    """The blocking gaps of the last valid pass plus every marked blocking gap."""
     last_valid = None
     for record in reversed(passes):
         if record["status"] == STATUS_OK:
@@ -540,7 +540,7 @@ def _unresolved(passes, marked):
                 item["user_does_not_know"] = identity in marked_ids
                 unresolved.append(item)
                 listed.add(identity)
-    # Q1, rule 1: a marked blocking gap stays unresolved for the rest of the
+    # Stop-asking rule: a marked blocking gap stays unresolved for the rest of the
     # run, whatever a later pass reports. No wording is matched between passes.
     for mark in marked:
         if mark["blocking"] and (mark["pass"], mark["rank"]) not in listed:
@@ -552,7 +552,7 @@ def _unresolved(passes, marked):
 
 
 def _status(passes, unresolved):
-    """Q4: satisfied, unresolved or failed. Never a confidence label."""
+    """Satisfied, unresolved or failed. Never a confidence label."""
     last = passes[-1] if passes else None
     if last is not None and last["status"] == STATUS_OK \
             and last["verdict"] == VERDICT_SUFFICIENT and not unresolved:
@@ -668,7 +668,7 @@ def _load_json_object(text):
 
 
 class _RepeatedKeys(dict):
-    """A JSON object in which a key was given more than once (review R5)."""
+    """A JSON object in which a key was given more than once."""
 
     repeated = None
 
@@ -796,8 +796,8 @@ def _check_answers(answers):
 
 
 def _label_forms(labels):
-    """Each accepted way to name an answer, mapped to its plain label (review
-    R6). A label given exactly wins over another label's heading form."""
+    """Each accepted way to name an answer, mapped to its plain label.
+    A label given exactly wins over another label's heading form."""
     forms = {SECOND_LOOK_LABEL_FORM.format(label=label): label for label in labels}
     forms.update((label, label) for label in labels)
     return forms
@@ -891,7 +891,7 @@ def _quoted_lines(text):
 
 def _check_rendering(rendering):
     # Only the rendering string is accepted, so the stance record, which the
-    # rendering never holds, cannot reach a checker prompt (N2).
+    # rendering never holds, cannot reach a checker prompt.
     if not isinstance(rendering, str):
         raise TypeError("The checker takes the package rendering, a string.")
     if not rendering.strip():

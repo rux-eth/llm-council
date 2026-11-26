@@ -1,4 +1,4 @@
-"""The confidence label for one council run (decision D8).
+"""The confidence label for one council run.
 
     compute_confidence(run, checker_state, source_labels, *, high_agreement,
                        medium_agreement, ranking_consensus, ranking_min_voters)

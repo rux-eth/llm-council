@@ -1,4 +1,4 @@
-"""Tests for backend/confidence.py: the confidence label (decision D8).
+"""Tests for backend/confidence.py: the confidence label.
 
 Every expected label is worked by hand next to its test, or computed in the
 test by a rule written here over abstract states that never calls the module
