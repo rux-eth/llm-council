@@ -18,6 +18,12 @@ notifications are ignored.
 Two harmless tools: council_ping reports what the process received and can
 sleep while sending progress; council_ping_marked returns a fixed string and
 is listed with the required-interaction marker. Standard library only.
+
+Calls to the paid tools' names (GATED_TOOL_NAMES) go through the permission
+gate's ticket check in backend/gate.py before any handler, and are refused
+unless the hook issued a ticket for that very call. No handler is registered
+for them in this version and they are not listed, so an accepted call still
+ends in a refusal.
 """
 
 import os
@@ -32,6 +38,11 @@ import json  # noqa: E402
 import math  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+
+try:
+    from backend import gate as gate_module  # noqa: E402
+except ImportError:  # a copy of this file without the gate module: every gated call is refused
+    gate_module = None
 
 # Protocol stdout is kept private; anything printed by mistake goes to stderr.
 _PROTOCOL_OUT = sys.stdout.buffer
@@ -61,6 +72,16 @@ PING_TOOL = "council_ping"
 MARKED_TOOL = "council_ping_marked"
 MARKED_TOOL_TEXT = "council_ping_marked: ok"
 REQUIRES_INTERACTION_META_KEY = "anthropic/requiresUserInteraction"
+
+# The paid tools. A call to one of these names passes the permission gate's
+# ticket check before any handler runs.
+GATED_TOOL_NAMES = ("council_start", "council_check", "council_run")
+# Handlers for the gated names, called with (call, arguments, params, accepted
+# ticket). Empty in this version.
+GATED_HANDLERS = {}
+GATE_MISSING_TEXT = (
+    "The llm-council permission gate could not be loaded, so this council tool was refused. "
+    "Nothing was run. Reinstall the llm-council plugin.")
 
 # Longest sleep council_ping accepts, in seconds.
 MAX_SLEEP_SECONDS = 600.0
@@ -282,9 +303,10 @@ def ping_report(arguments, params):
 
 
 class Server:
-    def __init__(self, output, log):
+    def __init__(self, output, log, gate=None):
         self.out = output
         self.log = log
+        self.gate = gate
         self._calls = {}
         self._calls_lock = threading.Lock()
 
@@ -383,7 +405,7 @@ class Server:
             self.out.send(error_response(
                 req_id, INVALID_PARAMS, "Unknown tool: the name was not a string."))
             return
-        if name not in (PING_TOOL, MARKED_TOOL):
+        if name not in (PING_TOOL, MARKED_TOOL) and name not in GATED_TOOL_NAMES:
             self.out.send(error_response(req_id, INVALID_PARAMS, "Unknown tool: %s" % name))
             return
         arguments = params.get("arguments")
@@ -401,7 +423,9 @@ class Server:
 
     def run_call(self, call, name, arguments, params):
         try:
-            if name == MARKED_TOOL:
+            if name in GATED_TOOL_NAMES:
+                result = self.run_gated(call, name, arguments, params)
+            elif name == MARKED_TOOL:
                 result = text_result(MARKED_TOOL_TEXT)
             else:
                 result = self.run_ping(call, arguments, params)
@@ -414,6 +438,30 @@ class Server:
             with self._calls_lock:
                 if self._calls.get(call.req_id) is call:
                     del self._calls[call.req_id]
+
+    def run_gated(self, call, name, arguments, params):
+        """The ticket check first; a handler only after an accepted ticket. Every
+        refusal is a tool result with isError true whose text is the sentence."""
+        if self.gate is None or gate_module is None:
+            diag("gated call refused: the gate module is not loaded")
+            return text_result(GATE_MISSING_TEXT, is_error=True)
+        meta = params.get("_meta")
+        tool_use_id = meta.get(gate_module.TOOL_USE_ID_META_KEY) if isinstance(meta, dict) else None
+        if not isinstance(tool_use_id, str):
+            tool_use_id = None
+        run_id = None
+        if name != gate_module.TOOL_START:
+            run_id = arguments.get("run_id")
+            if not isinstance(run_id, str):
+                return text_result(gate_module.REFUSE_MALFORMED_CALL, is_error=True)
+        outcome = self.gate.consume_ticket(name, tool_use_id, run_id)
+        if not isinstance(outcome, gate_module.TicketAccepted):
+            text = outcome if isinstance(outcome, str) and outcome else gate_module.INTERNAL_FAULT
+            return text_result(text, is_error=True)
+        handler = GATED_HANDLERS.get(name)
+        if handler is None:
+            return text_result(gate_module.REFUSE_NOT_AVAILABLE, is_error=True)
+        return handler(call, arguments, params, outcome)
 
     def run_ping(self, call, arguments, params):
         problem = validate_ping_arguments(arguments)
@@ -458,7 +506,8 @@ class Server:
 
 
 def main():
-    server = Server(Output(_PROTOCOL_OUT), ProtocolLog(os.environ.get(PROTOCOL_LOG_ENV)))
+    gate = gate_module.ServerGate(os.environ) if gate_module is not None else None
+    server = Server(Output(_PROTOCOL_OUT), ProtocolLog(os.environ.get(PROTOCOL_LOG_ENV)), gate)
     return server.serve(sys.stdin.buffer)
 
 

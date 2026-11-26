@@ -116,6 +116,10 @@ SETTINGS = (
     # It is checked as each stage 1 or stage 2 call completes, never during
     # the chairman's call; a call already in flight ends by its own timeout.
     Setting("run_deadline_seconds", KIND_NUMBER, default=600.0, above=0),
+    # How long the permission gate's approval of one tool call stays usable.
+    Setting("ticket_lifetime_seconds", KIND_INTEGER, default=600, minimum=30, maximum=3600),
+    # How long one approved run, and a typed command's approval, stay usable.
+    Setting("run_lifetime_seconds", KIND_INTEGER, default=3600, minimum=60, maximum=86400),
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}

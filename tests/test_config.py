@@ -61,6 +61,8 @@ EXPECTED_DEFAULTS = {
     "estimate_bytes_per_token": 4.0,
     "details_max_chars": 40000,
     "run_deadline_seconds": 600.0,
+    "ticket_lifetime_seconds": 600,
+    "run_lifetime_seconds": 3600,
 }
 ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
@@ -88,6 +90,8 @@ OVERRIDES = {
     "estimate_bytes_per_token": ("3.5", 3.5),
     "details_max_chars": ("5000", 5000),
     "run_deadline_seconds": ("0.5", 0.5),
+    "ticket_lifetime_seconds": ("120", 120),
+    "run_lifetime_seconds": ("7200", 7200),
 }
 
 # Manifest form of each kind, written by hand from the plugins reference.
@@ -280,6 +284,7 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
             estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
             details_max_chars="40000", run_deadline_seconds="600",
+            ticket_lifetime_seconds="600", run_lifetime_seconds="3600",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
             with self.subTest(key=key):
@@ -545,6 +550,8 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["details_max_chars"]["min"], 2000)
         self.assertEqual(options["run_deadline_seconds"]["default"], 600)
         self.assertEqual(options["run_deadline_seconds"]["min"], 0)
+        self.assertEqual(options["ticket_lifetime_seconds"]["default"], 600)
+        self.assertEqual(options["run_lifetime_seconds"]["default"], 3600)
 
     def test_structure(self):
         manifest = load_manifest()

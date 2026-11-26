@@ -31,6 +31,17 @@ Each share must be above 0.5 and at most 1, the minimum number of reviewers must
 
 The label has known limits. Agreement between the reviewers' rankings has never been measured as a predictor of a correct answer. The code cannot tell which source an answer actually rests on: it relies on the chairman's statement and on the labels given to the supplied sources. The code also cannot tell whether the reviewers' first choice is the answer the chairman built on.
 
+The permission gate is in `hooks/gate.py` and `backend/gate.py`, though no paid tool exists yet for it to guard. A council run you start by typing `/llm-council:council` goes ahead without a prompt. A run Claude starts on its own shows you a Yes/No prompt first, every run, and one Yes covers that one run. In plan mode, or in a permission mode the gate does not know, a typed run shows the prompt too, and so does every further step of a run. The tool server refuses any paid call that does not carry a one-time approval written by the gate's hook for that very call, so with the plugin's hooks switched off every paid call is refused. An OpenRouter API key shorter than 41 characters is treated as unset by the gate, and every paid tool is then refused.
+
+Two settings set how long an approval lasts:
+
+- `ticket_lifetime_seconds`, default 600, allowed 30 to 3600: how long the approval of one tool call stays usable.
+- `run_lifetime_seconds`, default 3600, allowed 60 to 86400: how long one approved run, and the approval of a command you typed, stay usable.
+
+Known limit: code you install can answer the council's Yes/No prompt for you. A PermissionRequest hook that approves requests, or a mod that approves tool calls (possible on an account without managed settings and outside a Team or Enterprise organization), lets a council run that Claude started go ahead with no prompt, and the run spends money. Such a mod can also let a paid call through after the gate refused it; the tool server then refuses that call, because the gate issued no ticket for it.
+
+Calls made from Code Mode have not been tested; if Claude Code reports them differently, the council tools refuse them rather than run without your approval.
+
 ## Credit
 
 The original LLM Council was written by Andrej Karpathy: https://github.com/karpathy/llm-council

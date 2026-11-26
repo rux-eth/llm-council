@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_llm-council_council__council_start|mcp__plugin_llm-council_council__council_check|mcp__plugin_llm-council_council__council_run",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py pre-tool-use",
+            "timeout": 20,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "^llm-council:council$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py prompt-expansion",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
