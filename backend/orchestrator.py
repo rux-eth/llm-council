@@ -468,7 +468,12 @@ class Orchestrator(object):
     # -- Run ------------------------------------------------------------------
 
     def _run(self, cfg, call, run_id):
-        deadline_at = self.clock() + datetime.timedelta(seconds=cfg.run_deadline_seconds)
+        try:
+            deadline_at = self.clock() + datetime.timedelta(seconds=cfg.run_deadline_seconds)
+        except OverflowError:
+            # A deadline past the last date a datetime can hold can never pass, so
+            # the run has no deadline.
+            deadline_at = None
         if not isinstance(run_id, str):
             return _refused(WRONG_ARGUMENT_TYPE_MESSAGE.format(name="run_id"))
         run = self._runs.get(run_id)
@@ -603,7 +608,8 @@ class Orchestrator(object):
         if live.stop is None:
             if call.cancelled():
                 live.stop = STOP_CANCEL
-            elif self.clock() >= live.deadline_at:
+            # The run stops once the clock reads the deadline itself or any time after it.
+            elif live.deadline_at is not None and self.clock() >= live.deadline_at:
                 live.stop = STOP_DEADLINE
         if live.stop is not None:
             raise _RunStop(live.stop)

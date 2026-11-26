@@ -10,6 +10,7 @@ counts and money figures are written out with their arithmetic.
 import ast
 import collections
 import datetime
+import decimal
 import json
 import os
 import random
@@ -607,6 +608,20 @@ class TestOrderOfWork(Base):
         folder.assert_not_called()
         self.assertEqual(order, ["check_limits", "new_run_id"])
 
+    def test_folder_check_gets_the_run_id_that_start_returns(self):
+        h = self.harness()
+        seen = []
+        real = storage.check_runs_dir
+
+        def spy(*args, **kw):
+            seen.append(kw.get("run_id"))
+            return real(*args, **kw)
+
+        with mock.patch.object(storage, "check_runs_dir", side_effect=spy):
+            outcome = h.start()
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        self.assertEqual(seen, [outcome.parts["run_id"]])
+
 
 # -- Criterion 6: run state ---------------------------------------------------
 
@@ -728,6 +743,55 @@ class TestLimitRechecks(Base):
             handle.write(before)
         again = h.orch.run(run_id)
         self.assertEqual(again.status, orchestrator.OUTCOME_RESULT, again)
+
+    def test_successful_check_stores_the_new_estimate(self):
+        # Prompt price 0.00001 a token. The check's source is the start's content
+        # with 20,000 more bytes of "x" on the same quoted line, so the rendering
+        # grows by exactly 20,000 bytes. At 4 bytes a token every planned call
+        # reads the rendering once, so each reads 20,000 / 4 = 5,000 more prompt
+        # tokens (a whole number: the rounding up adds nothing), which is
+        # 5,000 * 0.00001 = $0.05 more a call. The plan is 4 answers + 4 reviews
+        # + 1 chairman + 2 passes + 1 second look = 12 calls: 12 * 0.05 = $0.60
+        # more in total, and $0.60 more at the cap (the output side is unchanged).
+        # The run then stays far below the default limits.
+        extra = "x" * 20000
+        h = self.harness(listing=model_list(prompt_price="0.00001"))
+        # The first member's answer reports no cost, so its ledger line carries the
+        # held estimate's figure for that call.
+        h.responder.fail[("answer", MEMBERS[0])] = fake_or.chat_reply(
+            "Answer from %s.\nBottom line: yes.\nStrongest reason this could be wrong: "
+            "none known.\nWhat would change it: a new fact." % MEMBERS[0],
+            usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+        started = h.start()
+        self.assertEqual(started.status, orchestrator.OUTCOME_RESULT, started)
+        run_id = started.parts["run_id"]
+        old = h.orch._runs[run_id].estimate
+        old_answer = old.cost_for(costs.CALL_ANSWER, MEMBERS[0])
+        checked = h.check(run_id, h.package(content="The plan costs little." + extra))
+        self.assertEqual(checked.status, orchestrator.OUTCOME_RESULT, checked)
+
+        held = h.orch._runs[run_id].estimate
+        self.assertEqual(held.total - old.total, decimal.Decimal("0.6"))
+        self.assertEqual(held.total_at_cap - old.total_at_cap, decimal.Decimal("0.6"))
+        self.assertEqual(held.cost_for(costs.CALL_ANSWER, MEMBERS[0]) - old_answer,
+                         decimal.Decimal("0.05"))
+
+        saved = h.saved(run_id)["estimate"]
+        self.assertEqual(decimal.Decimal(saved["total"]) - old.total, decimal.Decimal("0.6"))
+        self.assertEqual(decimal.Decimal(saved["total_at_cap"]) - old.total_at_cap,
+                         decimal.Decimal("0.6"))
+
+        outcome = h.orch.run(run_id)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        with open(h.cfg.ledger_path, encoding="utf-8") as handle:
+            lines = [json.loads(line, parse_float=decimal.Decimal)
+                     for line in handle if line.strip()]
+        estimated = [line for line in lines if line["estimated"] is True]
+        # 2 passes + 4 answers + 1 second look + 4 reviews + 1 chairman = 12
+        # lines; only the first member's answer is priced from the estimate.
+        self.assertEqual(len(lines), 12)
+        self.assertEqual(len(estimated), 1)
+        self.assertEqual(estimated[0]["cost"] - old_answer, decimal.Decimal("0.05"))
 
 
 # -- Criterion 8: marks ---------------------------------------------------------
@@ -1169,6 +1233,81 @@ class TestProgressCancelDeadline(Base):
 
 
 # -- Criterion 14: unexpected faults ------------------------------------------------
+    def set_once(self, h, at):
+        fired = []
+
+        def hook():
+            if not fired:
+                fired.append(True)
+                h.clock.now = at
+        return hook
+
+    def assertCompleted(self, h, outcome):
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        self.assertEqual(outcome.parts["answer"], "The council's answer is yes.")
+        kinds = h.responder.kinds()
+        self.assertEqual((kinds["answer"], kinds["review"], kinds["second_look"],
+                          kinds["chairman"]), (4, 4, 1, 1))
+
+    def test_fractional_deadline_is_not_reached_early(self):
+        # run_deadline_seconds 0.5: the deadline is NOW + 0.5 s. The clock moves
+        # to NOW + 0.4 s at the first answer and stays there: 0.4 < 0.5, so every
+        # stage runs and the run completes.
+        h = self.harness(run_deadline_seconds="0.5")
+        run_id = h.start().parts["run_id"]
+        h.responder.hooks["answer"] = self.one_shot(h, 0.4)
+        self.assertCompleted(h, h.orch.run(run_id))
+
+    def test_fractional_deadline_stops_and_is_named_as_written(self):
+        # The clock moves to NOW + 0.6 s at the first answer: 0.6 >= 0.5, so the
+        # run stops after stage 1 (4 of its 10 council calls done), and the
+        # sentence names the setting's value as 0.5, not a rounded 0 or 1.
+        h = self.harness(run_deadline_seconds="0.5")
+        run_id = h.start().parts["run_id"]
+        h.responder.hooks["answer"] = self.one_shot(h, 0.6)
+        outcome = h.orch.run(run_id)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_ERROR, outcome)
+        self.assertEqual(outcome.sentences[0], orchestrator.DEADLINE_STOP_MESSAGE.format(
+            seconds="0.5", done=4, total=10))
+        self.assertIn("0.5 seconds", outcome.sentences[0])
+        kinds = h.responder.kinds()
+        self.assertEqual((kinds["answer"], kinds["review"], kinds["chairman"]), (4, 0, 0))
+
+    def test_deadline_stops_at_exactly_the_deadline(self):
+        # The default deadline is NOW + 600 s. A clock reading of exactly that
+        # stops the run after stage 1 (4 of 10 council calls done).
+        h = self.harness()
+        run_id = h.start().parts["run_id"]
+        h.responder.hooks["answer"] = self.set_once(h, NOW + datetime.timedelta(seconds=600))
+        outcome = h.orch.run(run_id)
+        self.assertEqual(outcome.sentences[0], orchestrator.DEADLINE_STOP_MESSAGE.format(
+            seconds="600", done=4, total=10))
+        kinds = h.responder.kinds()
+        self.assertEqual((kinds["answer"], kinds["review"], kinds["chairman"]), (4, 0, 0))
+
+    def test_deadline_one_tick_before_does_not_stop(self):
+        # One microsecond (the clock's smallest step) before NOW + 600 s, the
+        # deadline has not been reached, so the run completes.
+        h = self.harness()
+        run_id = h.start().parts["run_id"]
+        h.responder.hooks["answer"] = self.set_once(
+            h, NOW + datetime.timedelta(seconds=600) - datetime.timedelta(microseconds=1))
+        self.assertCompleted(h, h.orch.run(run_id))
+
+    def test_deadline_past_the_end_of_the_calendar_is_no_deadline(self):
+        # 300,000,000,000 s is about 9,506 years (/ 86,400 / 365.25): NOW (2026)
+        # plus that is past 9999, the last year a date can hold. 10^20 s is more
+        # days than a time span can hold at all. Both are accepted values, and
+        # each gives a run that can never pass its deadline, so it completes.
+        for text in ("300000000000", "100000000000000000000"):
+            with self.subTest(text=text):
+                h = self.harness(run_deadline_seconds=text)
+                run_id = h.start().parts["run_id"]
+                h.responder.hooks["answer"] = self.one_shot(h, 86400)
+                self.assertCompleted(h, h.orch.run(run_id))
+                again = h.orch.run(run_id)
+                self.assertRefused(again, orchestrator.RUN_USED_UP_MESSAGE)
+
 
 class TestUnexpectedFaults(Base):
     def test_fault_before_any_chat_call(self):
