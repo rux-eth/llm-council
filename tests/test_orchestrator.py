@@ -33,6 +33,7 @@ import netguard  # noqa: E402,F401
 import fake_openrouter as fake_or  # noqa: E402
 from backend import checker, config, costs, council, openrouter, orchestrator, package, storage  # noqa: E402
 from backend import confidence  # noqa: E402
+from backend import gate as gate_module  # noqa: E402
 
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
@@ -314,40 +315,66 @@ class TestModuleContract(unittest.TestCase):
         self.assertNotIn("os.environ", source)
         self.assertNotIn("getenv", source)
 
-    def test_server_does_not_import_it_and_no_paid_tool_can_run(self):
-        # The server names the three gated tools in one place only, so that a
-        # call to one goes through the permission gate's ticket check. None of
-        # them has a handler, and nothing in the file gives one a handler.
-        with open(SERVER_PATH, encoding="utf-8") as handle:
-            source = handle.read()
-        self.assertNotIn("orchestrat", source)
-        self.assertNotIn("council_details", source)
-        tree = ast.parse(source)
+    def test_gated_handlers_run_only_after_an_accepted_ticket(self):
+        # A paid tool's handler is reached only through the server's dispatch,
+        # after the gate's ticket check accepted that very call: no ticket, a
+        # ticket for another tool and a ticket for another run id reach no
+        # handler and make no request.
+        import io
+        import subprocess
+        import test_tool_wiring as wiring
+        server_module = wiring.SERVER
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": tmp, "CLAUDE_PLUGIN_DATA": tmp,
+               PREFIX + "OPENROUTER_API_KEY": wiring.KEY,
+               PREFIX + "RUNS_DIR": os.path.join(tmp, "runs"),
+               PREFIX + "LEDGER_PATH": os.path.join(tmp, "ledger.jsonl")}
+        fake = fake_or.FakeOpenRouter()
+        built = server_module.build_server(fake, env, server_module.Output(io.BytesIO()),
+                                           server_module.ProtocolLog(None))
+        seen = []
 
-        def assigned(name):
-            return [node.value for node in ast.walk(tree)
-                    if isinstance(node, ast.Assign)
-                    and any(isinstance(target, ast.Name) and target.id == name
-                            for target in node.targets)]
+        def spy(call, arguments, params, accepted):
+            seen.append((accepted.tool, accepted.session_id, accepted.run_id))
+            return server_module.text_result("spy ran")
 
-        names = assigned("GATED_TOOL_NAMES")
-        self.assertEqual(len(names), 1)
-        self.assertEqual([element.value for element in names[0].elts],
-                         ["council_start", "council_check", "council_run"])
-        for name in ("council_start", "council_check", "council_run"):
-            self.assertEqual(source.count(name), 1)
+        def ticket(tool, tool_use_id, run_id=None):
+            payload = wiring.pre_input(tool, session=wiring.SESSION, tool_use_id=tool_use_id,
+                                       run_id=run_id)
+            proc = subprocess.run([sys.executable, "-I", wiring.HOOK_PATH, "pre-tool-use"],
+                                  input=json.dumps(payload).encode("utf-8"),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                  cwd=tmp, timeout=60)
+            decision = json.loads(proc.stdout.decode("utf-8"))["hookSpecificOutput"]
+            self.assertIn(decision["permissionDecision"], ("allow", "ask"))
 
-        handlers = assigned("GATED_HANDLERS")
-        self.assertEqual(len(handlers), 1)
-        self.assertIsInstance(handlers[0], ast.Dict)
-        self.assertEqual(handlers[0].keys, [])
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                self.assertFalse(isinstance(node.value, ast.Name)
-                                 and node.value.id == "GATED_HANDLERS")
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
-                    and node.value.id == "GATED_HANDLERS":
-                self.assertEqual(node.attr, "get")
+        def dispatch(name, arguments, tool_use_id):
+            call = server_module.Call("r", built)
+            result = built.run_gated(call, name, arguments,
+                                     {"_meta": {"claudecode/toolUseId": tool_use_id}})
+            return result["isError"], result["content"][0]["text"]
+
+        run_a = "20261126T120000Z-0123456789abcdef"
+        run_b = "20261126T120500Z-fedcba9876543210"
+        gated = ("council_start", "council_check", "council_run")
+        with mock.patch.dict(server_module.GATED_HANDLERS, {name: spy for name in gated}):
+            self.assertEqual(dispatch("council_start", {}, "toolu_none"),
+                             (True, gate_module.REFUSE_NO_TICKET))
+            ticket("council_start", "toolu_start")
+            self.assertEqual(dispatch("council_run", {"run_id": run_a}, "toolu_start"),
+                             (True, gate_module.REFUSE_TICKET_OTHER_TOOL))
+            self.assertIs(built.gate.create_run_record(run_a, wiring.SESSION, 2), True)
+            ticket("council_check", "toolu_check", run_id=run_a)
+            self.assertEqual(dispatch("council_check", {"run_id": run_b}, "toolu_check"),
+                             (True, gate_module.REFUSE_TICKET_OTHER_RUN))
+            self.assertEqual(seen, [])
+            self.assertEqual(fake.count(), 0)
+            # The control: an accepted ticket reaches the handler, once.
+            ticket("council_start", "toolu_start_2")
+            self.assertEqual(dispatch("council_start", {}, "toolu_start_2"), (False, "spy ran"))
+            self.assertEqual(seen, [("council_start", wiring.SESSION, None)])
+        self.assertEqual(fake.count(), 0)
 
 
 # -- Criteria 2 and 33: full runs, counts and saved forms --------------------

@@ -43,6 +43,7 @@ import time
 from typing import Optional
 
 from .config import SETTINGS_BY_KEY, ConfigError, load_config
+from .storage import is_run_id
 
 # A gate function's answer when the step may go ahead. Callers test `is True`.
 GATE_PASS = True
@@ -127,7 +128,7 @@ REASON_MODEL_STARTED = (
     "sends the question and its context to several models through OpenRouter and spends "
     "money from your OpenRouter account, up to the plugin's spending limits. Yes allows this "
     "one run; No refuses it and ends Claude's turn. You can also start a run yourself by "
-    "typing /llm-council:council.")
+    "typing /llm-council:council. If nobody answers, nothing runs.")
 REASON_TYPED_PLAN = (
     "You typed /llm-council:council, and in plan mode Claude Code asks before every "
     "llm-council run. The run spends money from your OpenRouter account, up to the plugin's "
@@ -586,7 +587,8 @@ def _valid_pre_tool_use(hook_input):
         return False
     if FULL_TOOL_NAMES[hook_input["tool_name"]] != TOOL_START:
         tool_input = hook_input.get("tool_input")
-        if not isinstance(tool_input, dict) or not isinstance(tool_input.get(F_RUN), str):
+        # The run id's form is checked here, before any file is read.
+        if not isinstance(tool_input, dict) or not is_run_id(tool_input.get(F_RUN)):
             return False
     return True
 
@@ -714,7 +716,8 @@ class ServerGate:
         marker that uses the ticket is made last. Moves no count."""
         if tool_name not in GATED_TOOLS:
             return REFUSE_MALFORMED_CALL
-        if tool_name != TOOL_START and not isinstance(run_id, str):
+        # The run id's form is checked before any file is read.
+        if tool_name != TOOL_START and not is_run_id(run_id):
             return REFUSE_MALFORMED_CALL
         prepared = self._prepare()
         if isinstance(prepared, str):

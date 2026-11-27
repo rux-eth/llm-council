@@ -161,6 +161,7 @@ class FakeOpenRouter(object):
         self._model_list_queue = collections.deque()
         self._model_list = None
         self._barrier = None
+        self._chat_fallback = None
         self.requests = []
 
     # Scripting -----------------------------------------------------------
@@ -168,6 +169,14 @@ class FakeOpenRouter(object):
     def script_chat(self, model, *replies):
         with self._lock:
             self._chat.setdefault(model, collections.deque()).extend(replies)
+        return self
+
+    def respond_to_every_chat(self, reply):
+        """Answer every chat call whose model has no scripted reply left with
+        `reply` (usually a function of the parsed request body). Unset, such
+        a call fails as before."""
+        with self._lock:
+            self._chat_fallback = reply
         return self
 
     def script_model_list(self, *replies):
@@ -227,9 +236,12 @@ class FakeOpenRouter(object):
             if kind == "chat":
                 model = parsed.get("model") if isinstance(parsed, dict) else None
                 queue = self._chat.get(model)
-                if not queue:
+                if queue:
+                    reply = queue.popleft()
+                elif self._chat_fallback is not None:
+                    reply = self._chat_fallback
+                else:
                     raise AssertionError("no scripted chat reply left for model %r" % model)
-                reply = queue.popleft()
             elif self._model_list_queue:
                 reply = self._model_list_queue.popleft()
             elif self._model_list is not None:

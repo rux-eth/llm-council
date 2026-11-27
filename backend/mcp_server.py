@@ -15,15 +15,19 @@ notifications/initialized and notifications/cancelled notifications. Any
 other request method gets a "method not found" error at once; other
 notifications are ignored.
 
-Two harmless tools: council_ping reports what the process received and can
-sleep while sending progress; council_ping_marked returns a fixed string and
-is listed with the required-interaction marker. Standard library only.
+Four tools. council_start, council_check and council_run are the paid tools
+(GATED_TOOL_NAMES): a call to one goes through the permission gate's ticket
+check in backend/gate.py first, and reaches its handler only when the hook
+issued a ticket for that very call. The handler hands the call to the
+orchestration module (backend/orchestrator.py), which runs one paid call at a
+time, and words the value it returns as the tool result: every line the code
+wrote comes first, then the notice and every piece of model text, quoted; the
+API key is replaced, and then the text is cut at details_max_chars.
+council_details reads a saved run back; it is not gated, makes no paid call
+and is answered on the reader thread.
 
-Calls to the paid tools' names (GATED_TOOL_NAMES) go through the permission
-gate's ticket check in backend/gate.py before any handler, and are refused
-unless the hook issued a ticket for that very call. No handler is registered
-for them in this version and they are not listed, so an accepted call still
-ends in a refusal.
+The shipped entry point, main, builds the one real transport. A launcher
+under tests/ calls serve_with with a fake one instead. Standard library only.
 """
 
 import os
@@ -33,11 +37,14 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if sys.path[:1] != [PLUGIN_ROOT]:
     sys.path.insert(0, PLUGIN_ROOT)
 
-import importlib.util  # noqa: E402
+import datetime  # noqa: E402
 import json  # noqa: E402
-import math  # noqa: E402
+import random  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+
+from backend import checker, confidence, config, council, openrouter, orchestrator, storage  # noqa: E402
+from backend.openrouter import REDACTION  # noqa: E402
 
 try:
     from backend import gate as gate_module  # noqa: E402
@@ -54,41 +61,104 @@ SERVER_NAME = "llm-council"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25",)
 
 MANIFEST_PATH = os.path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")
-OPTION_ENV_PREFIX = "CLAUDE_PLUGIN_OPTION_"
 API_KEY_OPTION = "openrouter_api_key"
-UNSUBSTITUTED_TEMPLATE = "${user_config.%s}"
-PATH_ENV_NAMES = (
-    ("plugin_root", "CLAUDE_PLUGIN_ROOT"),
-    ("plugin_data", "CLAUDE_PLUGIN_DATA"),
-    ("project_dir", "CLAUDE_PROJECT_DIR"),
-)
 
 # Test sessions only: when set, the method of every received message is
 # appended to this file, with the full params for the methods listed below.
 PROTOCOL_LOG_ENV = "LLM_COUNCIL_PROTOCOL_LOG"
 LOGGED_PARAMS_METHODS = frozenset(("initialize", "server/discover"))
 
-PING_TOOL = "council_ping"
-MARKED_TOOL = "council_ping_marked"
-MARKED_TOOL_TEXT = "council_ping_marked: ok"
-REQUIRES_INTERACTION_META_KEY = "anthropic/requiresUserInteraction"
-
+TOOL_START = "council_start"
+TOOL_CHECK = "council_check"
+TOOL_RUN = "council_run"
+TOOL_DETAILS = "council_details"
 # The paid tools. A call to one of these names passes the permission gate's
 # ticket check before any handler runs.
-GATED_TOOL_NAMES = ("council_start", "council_check", "council_run")
-# Handlers for the gated names, called with (call, arguments, params, accepted
-# ticket). Empty in this version.
-GATED_HANDLERS = {}
+GATED_TOOL_NAMES = (TOOL_START, TOOL_CHECK, TOOL_RUN)
+TOOL_NAMES = GATED_TOOL_NAMES + (TOOL_DETAILS,)
+
+# The arguments each tool takes, in the order the sentences name them.
+TOOL_ARGUMENTS = {
+    TOOL_START: ("package",),
+    TOOL_CHECK: ("run_id", "package", "dont_know"),
+    TOOL_RUN: ("run_id",),
+    TOOL_DETAILS: ("section", "run_id", "item"),
+}
+
 GATE_MISSING_TEXT = (
     "The llm-council permission gate could not be loaded, so this council tool was refused. "
     "Nothing was run. Reinstall the llm-council plugin.")
 
-# Longest sleep council_ping accepts, in seconds.
-MAX_SLEEP_SECONDS = 600.0
-# Progress interval when the call carries a token but names no interval.
-DEFAULT_PROGRESS_INTERVAL_SECONDS = 10.0
-# Shortest progress interval accepted, so a call cannot flood stdout.
-MIN_PROGRESS_INTERVAL_SECONDS = 0.05
+# -- Sentences of this module --------------------------------------------------
+
+BEFORE_HANDSHAKE_MESSAGE = (
+    "The council tools cannot be called before the session's handshake with the "
+    "llm-council tool server has completed, so nothing was run. Call the tool again once "
+    "the server has started.")
+DETAILS_SETTINGS_FAILED_MESSAGE = (
+    "council_details could not read a saved run because the plugin's settings could not "
+    "be loaded, so nothing was read. Fix the setting named here in the plugin's settings "
+    "for llm-council, then call council_details again.")
+RESULT_CUT_MESSAGE = (
+    "This result was cut to {limit} characters (the details_max_chars setting); the quoted "
+    "model text that did not fit can be read in full with council_details.")
+PROGRESS_MESSAGE = "{done} of {total} paid calls done"
+UNKNOWN_ARGUMENT_MESSAGE = (
+    "The {tool} tool was sent an argument it does not take, so the call was refused and "
+    "nothing was spent. It takes only: {allowed}.")
+ARGUMENT_TYPE_MESSAGE = (
+    "The argument {name} of council_details must be text, so the call was refused. Send it "
+    "as text, or leave it out.")
+RESULT_FAULT_MESSAGE = (
+    "The llm-council tool server failed while putting this result together, because of an "
+    "unexpected error ({error_type}). If this was a paid council tool, a paid call may have "
+    "been made, so check the spend ledger and council_details before trying again; report "
+    "the error type named here if it happens again.")
+SETTINGS_UNAVAILABLE_MESSAGE = (
+    "This llm-council call was refused because the plugin's settings could not be read. "
+    "Nothing was run.")
+
+# Code-written lines of a result. Every value put into one of them is a
+# number, a code value checked against its fixed set, an id or a path from
+# the settings, or a sentence the plugin wrote; model text goes only into
+# the quoted tail.
+LINE_RUN_ID = "Run id: {run_id}"
+LINE_PASS = "Checker pass {number}: status {status}; verdict {verdict}; checker state {state}."
+LINE_PASSES = "Checker passes used: {used} of {allowed}."
+LINE_GAPS = ("Gaps found in this pass: {count}. Each is quoted below with the number "
+             "that council_check's dont_know uses.")
+LINE_NO_GAPS = "Gaps found in this pass: none."
+LINE_ASKABLE = "Gaps only the user can fill, from every pass so far: {count}; each is quoted below."
+LINE_LEADING = "Leading language found in this pass: {count} entries, quoted below."
+LINE_ADJUSTMENTS = ("Source labels the plugin changed: {count}; each submitted label and "
+                    "reason is quoted below.")
+LINE_ESTIMATE = "Estimate: {message}"
+LINE_ESTIMATE_FIGURES = ("Estimate figures in US dollars: {total} for the whole run, {at_cap} "
+                         "if every call used its full output allowance.")
+LINE_PASS_REASON = "The checker pass's reason is quoted below."
+LINE_STATUS = "Run status: {status}."
+LINE_CONFIDENCE = "Confidence: {label}"
+LINE_ANSWER = "The council's answer is quoted below."
+LINE_DROPPED = "Models dropped from this run: {models}; each reason is quoted below."
+LINE_STOP = "The reason the run stopped is quoted below."
+LINE_COST_SO_FAR = "Cost so far: {cost}"
+LINE_COST = "Cost: {cost}"
+LINE_SAVED = "Saved run: {path}"
+UNKNOWN_VALUE = "unknown"
+
+HEADING_ANSWER = "Answer:"
+HEADING_GAP = "Gap {number} ({where}; {blocking}), what is needed:"
+HEADING_GAP_WHY = "Gap {number}, why it matters:"
+HEADING_ASKABLE = "Gap the user can fill ({index}), what is needed:"
+HEADING_ASKABLE_WHY = "Gap the user can fill ({index}), why it matters:"
+HEADING_LEADING = "Leading language:"
+HEADING_ADJUSTMENT_LABEL = "Source {source}, submitted label:"
+HEADING_ADJUSTMENT_REASON = "Source {source}, why its label changed:"
+HEADING_PASS_REASON = "Checker pass reason:"
+HEADING_DROPPED = "Why {model} was dropped:"
+HEADING_STOP = "Why the run stopped:"
+BLOCKING = "blocking"
+NOT_BLOCKING = "not blocking"
 
 # JSON-RPC 2.0 error codes.
 PARSE_ERROR = -32700
@@ -99,39 +169,73 @@ INTERNAL_ERROR = -32603
 
 _START = time.monotonic()
 
-PING_INPUT_SCHEMA = {
+_RUN_ID_PROPERTY = {"type": "string", "description": "The run id exactly as council_start returned it."}
+_PACKAGE_PROPERTY = {
     "type": "object",
-    "properties": {
-        "message": {"type": "string", "description": "Text to echo back."},
-        "sleep_seconds": {
-            "type": "number",
-            "minimum": 0,
-            "maximum": MAX_SLEEP_SECONDS,
-            "description": "Seconds to wait before answering.",
-        },
-        "progress_every_seconds": {
-            "type": "number",
-            "minimum": MIN_PROGRESS_INTERVAL_SECONDS,
-            "description": "Seconds between progress notifications while waiting.",
-        },
-    },
-    "additionalProperties": False,
+    "description": ("The context package: the question, the facts, the sources with their "
+                    "labels and dates, and optionally the options and the stance record."),
 }
 
 TOOLS = [
     {
-        "name": PING_TOOL,
+        "name": TOOL_START,
         "description": (
-            "Harmless test tool. Echoes a message, reports whether settings "
-            "reached the tool server, and can wait while sending progress."
-        ),
-        "inputSchema": PING_INPUT_SCHEMA,
+            "Start a council run: checks the context package, the model ids, the cost limits "
+            "and the runs folder, then makes the first paid context check. Returns the run id, "
+            "the gaps found and the cost estimate. Asks the user before it runs."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"package": _PACKAGE_PROPERTY},
+            "required": ["package"],
+            "additionalProperties": False,
+        },
     },
     {
-        "name": MARKED_TOOL,
-        "description": "Harmless test tool that always asks for approval. Returns a fixed text.",
-        "inputSchema": {"type": "object", "additionalProperties": False},
-        "_meta": {REQUIRES_INTERACTION_META_KEY: True},
+        "name": TOOL_CHECK,
+        "description": (
+            "Check an improved context package for a started run: one more paid context check, "
+            "if one is left. dont_know lists the numbers of the previous pass's gaps the user "
+            "cannot answer."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": _RUN_ID_PROPERTY,
+                "package": _PACKAGE_PROPERTY,
+                "dont_know": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                              "description": "Gap numbers of the previous pass the user cannot answer."},
+            },
+            "required": ["run_id", "package"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": TOOL_RUN,
+        "description": (
+            "Run the council for a started run: the models answer, rank each other and the "
+            "chairman writes the answer with its confidence label. Paid; one run at a time."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": _RUN_ID_PROPERTY},
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": TOOL_DETAILS,
+        "description": (
+            "Read one section of a saved run: overview, gaps, answers, reviews, rankings, "
+            "costs or confidence. Free; makes no model call."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "section": {"type": "string", "enum": list(storage.SECTIONS)},
+                "run_id": {"type": "string", "default": storage.LATEST,
+                           "description": "A run id, or latest for the newest saved run."},
+                "item": {"type": "string", "description": "One item of the section, by name."},
+            },
+            "required": ["section"],
+            "additionalProperties": False,
+        },
     },
 ]
 
@@ -160,22 +264,6 @@ def load_manifest():
 
 _MANIFEST = load_manifest()
 SERVER_VERSION = str(_MANIFEST.get("version", "unknown"))
-
-
-def plain_option_keys():
-    """userConfig keys that are not sensitive, in manifest order."""
-    options = _MANIFEST.get("userConfig")
-    if not isinstance(options, dict):
-        return []
-    return [
-        key for key, spec in options.items()
-        if option_env_name(key) != option_env_name(API_KEY_OPTION)
-        and not (isinstance(spec, dict) and spec.get("sensitive") is True)
-    ]
-
-
-def option_env_name(key):
-    return OPTION_ENV_PREFIX + key.upper()
 
 
 class ProtocolLog:
@@ -208,8 +296,9 @@ class ProtocolLog:
 
 
 class Call:
-    def __init__(self, req_id):
+    def __init__(self, req_id, server=None):
         self.req_id = req_id
+        self.server = server
         self.cancelled = threading.Event()
 
 
@@ -236,15 +325,6 @@ def is_valid_id(value):
     return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
-def is_number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:  # an integer beyond float range
-        return False
-
-
 def error_response(req_id, code, message):
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
@@ -257,56 +337,210 @@ def text_result(text, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def validate_ping_arguments(arguments):
-    """Return an error text, or None when the arguments are acceptable."""
-    unknown = sorted(set(arguments) - set(PING_INPUT_SCHEMA["properties"]))
-    if unknown:
-        return "unknown argument(s): %s" % ", ".join(unknown)
-    if "message" in arguments and not isinstance(arguments["message"], str):
-        return "message must be a string"
-    if "sleep_seconds" in arguments:
-        value = arguments["sleep_seconds"]
-        if not is_number(value) or value < 0 or value > MAX_SLEEP_SECONDS:
-            return ("The sleep_seconds argument was not a number from 0 to %g; send a "
-                    "number of seconds in that range, or leave it out." % MAX_SLEEP_SECONDS)
-    if "progress_every_seconds" in arguments:
-        value = arguments["progress_every_seconds"]
-        if not is_number(value) or value < MIN_PROGRESS_INTERVAL_SECONDS:
-            return ("The progress_every_seconds argument was not a number of at least %g; "
-                    "send a number of seconds of at least %g, or leave it out."
-                    % (MIN_PROGRESS_INTERVAL_SECONDS, MIN_PROGRESS_INTERVAL_SECONDS))
+# -- Wording a result --------------------------------------------------------
+
+
+def _known(value, allowed):
+    return value if isinstance(value, str) and value in allowed else UNKNOWN_VALUE
+
+
+def _text(value):
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def compose_outcome(outcome):
+    """The text of one orchestration value: every code-written line first,
+    then the notice and each piece of model text quoted under a heading."""
+    parts = outcome.parts
+    head = [sentence for sentence in outcome.sentences]
+    tail = []
+
+    def quote(heading, value):
+        tail.append(heading)
+        tail.extend(storage.quote_untrusted(_text(value)))
+
+    if "run_id" in parts:
+        head.append(LINE_RUN_ID.format(run_id=parts["run_id"]))
+    if "pass_number" in parts:
+        head.append(LINE_PASS.format(
+            number=parts["pass_number"], status=_known(parts.get("pass_status"), CHECKER_STATUSES),
+            verdict=_known(parts.get("verdict"), checker.VERDICTS),
+            state=_known(parts.get("checker_status"), CHECKER_STATUSES)))
+    if "status" in parts:
+        head.append(LINE_STATUS.format(status=_known(parts["status"], RUN_STATUSES)))
+    if "confidence_label" in parts:
+        head.append(LINE_CONFIDENCE.format(label=_known(parts["confidence_label"], CONFIDENCE_LABELS)))
+        head.append(parts.get("confidence_sentence") or "")
+    if "answer" in parts:
+        head.append(LINE_ANSWER)
+        quote(HEADING_ANSWER, parts["answer"])
+    if "gaps" in parts:
+        gaps = parts["gaps"]
+        head.append(LINE_GAPS.format(count=len(gaps)) if gaps else LINE_NO_GAPS)
+        for gap in gaps:
+            number = gap.get("number")
+            quote(HEADING_GAP.format(number=number, where=_known(gap.get("where"), checker.WHERES),
+                                     blocking=BLOCKING if gap.get("blocking") is True else NOT_BLOCKING),
+                  gap.get("needed"))
+            quote(HEADING_GAP_WHY.format(number=number), gap.get("why"))
+    if parts.get("askable"):
+        head.append(LINE_ASKABLE.format(count=len(parts["askable"])))
+        for index, gap in enumerate(parts["askable"], 1):
+            quote(HEADING_ASKABLE.format(index=index), gap.get("needed"))
+            quote(HEADING_ASKABLE_WHY.format(index=index), gap.get("why"))
+    if parts.get("leading_language"):
+        head.append(LINE_LEADING.format(count=len(parts["leading_language"])))
+        for entry in parts["leading_language"]:
+            quote(HEADING_LEADING, entry)
+    if "passes_used" in parts:
+        head.append(LINE_PASSES.format(used=parts["passes_used"], allowed=parts["passes_allowed"]))
+    if parts.get("adjustments"):
+        head.append(LINE_ADJUSTMENTS.format(count=len(parts["adjustments"])))
+        for item in parts["adjustments"]:
+            source = item.get("source_index")
+            source = source + 1 if isinstance(source, int) and not isinstance(source, bool) else UNKNOWN_VALUE
+            quote(HEADING_ADJUSTMENT_LABEL.format(source=source), item.get("submitted_label"))
+            quote(HEADING_ADJUSTMENT_REASON.format(source=source), item.get("reason"))
+    if "pass_reason" in parts:
+        head.append(LINE_PASS_REASON)
+        quote(HEADING_PASS_REASON, parts["pass_reason"])
+    if parts.get("dropped"):
+        models = [item.get("model") for item in parts["dropped"]]
+        head.append(LINE_DROPPED.format(models=", ".join(_text(m) for m in models)))
+        for item in parts["dropped"]:
+            quote(HEADING_DROPPED.format(model=_text(item.get("model"))), item.get("reason"))
+    if "stop_reason" in parts:
+        head.append(LINE_STOP)
+        quote(HEADING_STOP, parts["stop_reason"])
+    if "estimate" in parts:
+        estimate = parts["estimate"]
+        head.append(LINE_ESTIMATE.format(message=estimate.get("message")))
+        head.append(LINE_ESTIMATE_FIGURES.format(total=estimate.get("total"),
+                                                 at_cap=estimate.get("total_at_cap")))
+    if "cost" in parts:
+        line = LINE_COST if "pass_number" not in parts else LINE_COST_SO_FAR
+        head.append(line.format(cost=parts["cost"]))
+    if "saved_path" in parts:
+        head.append(LINE_SAVED.format(path=parts["saved_path"]))
+    text = "\n".join(head)
+    if tail:
+        text += "\n\n" + storage.NOTICE + "\n" + "\n".join(tail)
+    return text
+
+
+CHECKER_STATUSES = (checker.STATUS_OK, checker.STATUS_CALL_FAILED, checker.STATUS_MALFORMED,
+                    checker.STATUS_NOT_RUN)
+
+
+def _constants(module, prefix):
+    return tuple(value for name, value in vars(module).items()
+                 if name.startswith(prefix) and isinstance(value, str))
+
+
+RUN_STATUSES = _constants(council, "STATUS_")
+CONFIDENCE_LABELS = confidence.LABELS
+
+
+def guard_secrets(text, secrets):
+    """`text` with every occurrence of each secret replaced, longest first."""
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, REDACTION)
+    return text
+
+
+def _prefix_within(text, budget):
+    """The longest prefix of `text` within `budget` UTF-16 code units."""
+    used = 0
+    for index, char in enumerate(text):
+        used += storage.count_units(char)
+        if used > budget:
+            return text[:index]
+    return text
+
+
+def cut_to_limit(text, limit):
+    """`text` when it fits in `limit` UTF-16 code units; otherwise its
+    longest prefix that leaves room for the cut sentence, then the sentence.
+    The code-written lines come first, so a cut removes model text first;
+    when they alone are too long, the limit still wins."""
+    if storage.count_units(text) <= limit:
+        return text
+    tail = "\n\n" + RESULT_CUT_MESSAGE.format(limit=limit)
+    head = _prefix_within(text, max(limit - storage.count_units(tail), 0))
+    last = head.rsplit("\n", 1)[-1]
+    if last and storage.QUOTE_PREFIX.startswith(last):
+        head = head[:len(head) - len(last)]
+    return head.rstrip("\n") + tail
+
+
+def finish_text(text, limit, secrets):
+    """The key guard first, then the cut: a key that straddles the cut is
+    still replaced whole."""
+    return cut_to_limit(guard_secrets(text, secrets), limit)
+
+
+# -- The paid tools' handlers --------------------------------------------------
+# Registered at import; reached only from Server.run_gated after the ticket
+# check accepted the call. Each is called as handler(call, arguments, params,
+# accepted ticket).
+
+
+def _handle_start(call, arguments, params, accepted):
+    server = call.server
+    refusal = server.paid_call_refusal(TOOL_START, arguments)
+    if refusal is not None:
+        return refusal
+    outcome = server.orchestrator.start(arguments.get("package"), accepted.session_id,
+                                        **server.call_hooks(call, params))
+    return server.word(outcome)
+
+
+def _handle_check(call, arguments, params, accepted):
+    server = call.server
+    refusal = server.paid_call_refusal(TOOL_CHECK, arguments)
+    if refusal is not None:
+        return refusal
+    outcome = server.orchestrator.check(accepted.run_id, arguments.get("package"),
+                                        arguments.get("dont_know", ()),
+                                        **server.call_hooks(call, params))
+    return server.word(outcome)
+
+
+def _handle_run(call, arguments, params, accepted):
+    server = call.server
+    refusal = server.paid_call_refusal(TOOL_RUN, arguments)
+    if refusal is not None:
+        return refusal
+    outcome = server.orchestrator.run(accepted.run_id, **server.call_hooks(call, params))
+    return server.word(outcome)
+
+
+GATED_HANDLERS = {
+    TOOL_START: _handle_start,
+    TOOL_CHECK: _handle_check,
+    TOOL_RUN: _handle_run,
+}
+
+
+def _unknown_arguments(tool, arguments):
+    allowed = TOOL_ARGUMENTS[tool]
+    if any(name not in allowed for name in arguments):
+        return text_result(UNKNOWN_ARGUMENT_MESSAGE.format(tool=tool, allowed=", ".join(allowed)),
+                           is_error=True)
     return None
 
 
-def ping_report(arguments, params):
-    key_value = os.environ.get(option_env_name(API_KEY_OPTION))
-    meta = params.get("_meta")
-    backend_spec = importlib.util.find_spec("backend")
-    report = {
-        "message": arguments.get("message"),
-        "key_present": bool(key_value),
-        "key_placeholder_unsubstituted": key_value == UNSUBSTITUTED_TEMPLATE % API_KEY_OPTION,
-        "options": {key: os.environ.get(option_env_name(key)) for key in plain_option_keys()},
-        "sys_executable": sys.executable,
-        "sys_version": sys.version,
-        "cwd": os.getcwd(),
-        "sys_path": list(sys.path),
-        "extra_param_fields": sorted(k for k in params if k not in ("name", "arguments")),
-        "meta_keys": sorted(meta) if isinstance(meta, dict) else [],
-        "server_file": os.path.abspath(__file__),
-        "json_file": json.__file__,
-        "backend_origin": backend_spec.origin if backend_spec else None,
-    }
-    for field, env_name in PATH_ENV_NAMES:
-        report[field] = os.environ.get(env_name)
-    return report
-
-
 class Server:
-    def __init__(self, output, log, gate=None):
+    def __init__(self, output, log, gate=None, council_runs=None, settings=None,
+                 settings_error=None, secrets=()):
         self.out = output
         self.log = log
         self.gate = gate
+        self.orchestrator = council_runs
+        self.settings = settings
+        self.settings_error = settings_error
+        self.secrets = tuple(secrets)
+        self.initialized = False
         self._calls = {}
         self._calls_lock = threading.Lock()
 
@@ -374,7 +608,10 @@ class Server:
 
     def handle_request(self, req_id, method, params):
         if method == "initialize":
-            self.out.send(self.initialize(req_id, params))
+            response = self.initialize(req_id, params)
+            self.out.send(response)
+            if "result" in response:
+                self.initialized = True
         elif method == "ping":
             self.out.send(result_response(req_id, {}))
         elif method == "tools/list":
@@ -405,8 +642,11 @@ class Server:
             self.out.send(error_response(
                 req_id, INVALID_PARAMS, "Unknown tool: the name was not a string."))
             return
-        if name not in (PING_TOOL, MARKED_TOOL) and name not in GATED_TOOL_NAMES:
+        if name not in TOOL_NAMES:
             self.out.send(error_response(req_id, INVALID_PARAMS, "Unknown tool: %s" % name))
+            return
+        if not self.initialized:
+            self.out.send(error_response(req_id, INVALID_REQUEST, BEFORE_HANDSHAKE_MESSAGE))
             return
         arguments = params.get("arguments")
         if arguments is None:
@@ -414,26 +654,38 @@ class Server:
         if not isinstance(arguments, dict):
             self.out.send(error_response(req_id, INVALID_PARAMS, "arguments must be an object"))
             return
-        call = Call(req_id)
+        if name == TOOL_DETAILS:
+            # Free and quick: answered here, on the reader thread.
+            self.out.send(result_response(req_id, self.finish(self.safely(self.run_details,
+                                                                          arguments))))
+            return
+        call = Call(req_id, self)
         with self._calls_lock:
             self._calls[req_id] = call
         worker = threading.Thread(target=self.run_call, args=(call, name, arguments, params),
                                   daemon=True)
         worker.start()
 
-    def run_call(self, call, name, arguments, params):
+    @staticmethod
+    def safely(step, *args):
         try:
-            if name in GATED_TOOL_NAMES:
-                result = self.run_gated(call, name, arguments, params)
-            elif name == MARKED_TOOL:
-                result = text_result(MARKED_TOOL_TEXT)
-            else:
-                result = self.run_ping(call, arguments, params)
-            if result is not None:
-                self.out.send(result_response(call.req_id, result), call)
+            return step(*args)
         except Exception as exc:  # a failed call must not stop the server
             diag("tool call failed (%s)" % type(exc).__name__)
-            self.out.send(error_response(call.req_id, INTERNAL_ERROR, "Internal error"), call)
+            return text_result(RESULT_FAULT_MESSAGE.format(error_type=type(exc).__name__),
+                               is_error=True)
+
+    def finish(self, result):
+        """The key guard on every text of a result before it leaves the process."""
+        for item in result.get("content", []):
+            item["text"] = guard_secrets(item["text"], self.secrets)
+        return result
+
+    def run_call(self, call, name, arguments, params):
+        try:
+            result = self.safely(self.run_gated, call, name, arguments, params)
+            if result is not None:
+                self.out.send(result_response(call.req_id, self.finish(result)), call)
         finally:
             with self._calls_lock:
                 if self._calls.get(call.req_id) is call:
@@ -463,40 +715,52 @@ class Server:
             return text_result(gate_module.REFUSE_NOT_AVAILABLE, is_error=True)
         return handler(call, arguments, params, outcome)
 
-    def run_ping(self, call, arguments, params):
-        problem = validate_ping_arguments(arguments)
-        if problem is not None:
-            return text_result(problem, is_error=True)
-        sleep_seconds = arguments.get("sleep_seconds", 0)
-        interval = arguments.get("progress_every_seconds", DEFAULT_PROGRESS_INTERVAL_SECONDS)
+    # ----- what the handlers use -----
+
+    def paid_call_refusal(self, tool, arguments):
+        """A refusal before the orchestration module is called, or None."""
+        if self.orchestrator is None:
+            detail = "" if self.settings_error is None else " %s" % self.settings_error
+            return text_result(SETTINGS_UNAVAILABLE_MESSAGE + detail, is_error=True)
+        return _unknown_arguments(tool, arguments)
+
+    def call_hooks(self, call, params):
+        """The cancel check and, when the call carries a progress token, the
+        progress report for one paid call."""
         meta = params.get("_meta")
         token = meta.get("progressToken") if isinstance(meta, dict) else None
-        if not is_valid_id(token):
-            token = None
-        end = time.monotonic() + sleep_seconds
-        tick = 0
-        while True:
-            left = end - time.monotonic()
-            if left <= 0:
-                break
-            wait = min(left, interval) if token is not None else left
-            if call.cancelled.wait(wait):
-                return None
-            if token is not None and time.monotonic() < end:
-                tick += 1
+        on_progress = None
+        if is_valid_id(token):
+            def on_progress(done, total):
                 self.out.send({
                     "jsonrpc": "2.0",
                     "method": "notifications/progress",
-                    "params": {
-                        "progressToken": token,
-                        "progress": tick * interval,
-                        "total": sleep_seconds,
-                    },
+                    "params": {"progressToken": token, "progress": done, "total": total,
+                               "message": PROGRESS_MESSAGE.format(done=done, total=total)},
                 }, call)
-        if call.cancelled.is_set():
-            return None
-        report = ping_report(arguments, params)
-        return text_result(json.dumps(report, sort_keys=True))
+        return {"is_cancelled": call.cancelled.is_set, "on_progress": on_progress}
+
+    def word(self, outcome):
+        """The tool result of one orchestration value."""
+        text = finish_text(compose_outcome(outcome), self.settings.details_max_chars,
+                           self.secrets)
+        return text_result(text, is_error=outcome.status != orchestrator.OUTCOME_RESULT)
+
+    def run_details(self, arguments):
+        if self.settings is None:
+            return text_result("%s %s" % (DETAILS_SETTINGS_FAILED_MESSAGE, self.settings_error),
+                               is_error=True)
+        refusal = _unknown_arguments(TOOL_DETAILS, arguments)
+        if refusal is not None:
+            return refusal
+        for name in TOOL_ARGUMENTS[TOOL_DETAILS]:
+            if name in arguments and not isinstance(arguments[name], str):
+                return text_result(ARGUMENT_TYPE_MESSAGE.format(name=name), is_error=True)
+        cfg = self.settings
+        return text_result(storage.run_details(
+            runs_dir=cfg.runs_dir, save_runs=cfg.save_runs,
+            run_id=arguments.get("run_id", storage.LATEST), section=arguments.get("section"),
+            item=arguments.get("item"), details_max_chars=cfg.details_max_chars))
 
     def cancel_all(self):
         with self._calls_lock:
@@ -505,10 +769,35 @@ class Server:
             call.cancelled.set()
 
 
-def main():
-    gate = gate_module.ServerGate(os.environ) if gate_module is not None else None
-    server = Server(Output(_PROTOCOL_OUT), ProtocolLog(os.environ.get(PROTOCOL_LOG_ENV)), gate)
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def build_server(transport, environ, output, log):
+    """The server with its settings, the one gate and the orchestration
+    module, which holds that same gate and the given transport."""
+    gate = gate_module.ServerGate(environ) if gate_module is not None else None
+    raw_key = environ.get(config.env_name(API_KEY_OPTION))
+    secrets = [raw_key, raw_key.strip()] if raw_key else []
+    try:
+        settings = config.load_config(environ)
+    except config.ConfigError as exc:
+        return Server(output, log, gate, None, None, exc, secrets)
+    secrets.append(settings.openrouter_api_key)
+    runs = orchestrator.Orchestrator(settings, transport=transport, gate=gate, clock=utc_now,
+                                     random_source=random.SystemRandom())
+    return Server(output, log, gate, runs, settings, None, secrets)
+
+
+def serve_with(transport):
+    """Serve stdio with this transport behind the orchestration module."""
+    server = build_server(transport, os.environ, Output(_PROTOCOL_OUT),
+                          ProtocolLog(os.environ.get(PROTOCOL_LOG_ENV)))
     return server.serve(sys.stdin.buffer)
+
+
+def main():
+    return serve_with(openrouter.UrllibTransport())
 
 
 if __name__ == "__main__":

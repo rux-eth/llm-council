@@ -30,10 +30,8 @@ SERVER_PATH = os.path.join(REPO_ROOT, "backend", "mcp_server.py")
 
 SERVER_KEY = "council"
 PROTOCOL_VERSION = "2025-11-25"  # the handshake revision the server speaks
-PING_TOOL = "council_ping"
-MARKED_TOOL = "council_ping_marked"
-MARKER = "anthropic/requiresUserInteraction"
-MARKED_TOOL_TEXT = "council_ping_marked: ok"
+TOOL_NAMES = ("council_start", "council_check", "council_run", "council_details")
+DETAILS_TOOL = "council_details"
 API_KEY_OPTION = "openrouter_api_key"
 OPTION_ENV_PREFIX = "CLAUDE_PLUGIN_OPTION_"
 LOG_ENV = "LLM_COUNCIL_PROTOCOL_LOG"
@@ -86,13 +84,13 @@ def declared_command():
 
 
 def plugin_copy(test, manifest_text):
-    """A temporary plugin root holding a copy of the server and the given
-    manifest text. Returns the command that starts the copy."""
+    """A temporary plugin root holding a copy of the whole backend folder and
+    the given manifest text. Returns the command that starts the copy."""
     root = tempfile.mkdtemp()
     test.addCleanup(shutil.rmtree, root)
-    os.mkdir(os.path.join(root, "backend"))
+    shutil.copytree(os.path.join(REPO_ROOT, "backend"), os.path.join(root, "backend"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
     os.mkdir(os.path.join(root, ".claude-plugin"))
-    shutil.copy(SERVER_PATH, os.path.join(root, "backend", "mcp_server.py"))
     with open(os.path.join(root, ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as handle:
         handle.write(manifest_text)
     return [sys.executable, "-I", os.path.join(root, "backend", "mcp_server.py")]
@@ -134,6 +132,20 @@ def clean_env(extra=None):
     }
     if extra:
         env.update(extra)
+    return env
+
+
+def home_env(test, extra=None):
+    """A clean environment whose home, runs folder and ledger are a temporary
+    folder, so nothing under the real home is read or written."""
+    home = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, home, True)
+    env = clean_env({
+        "HOME": home,
+        OPTION_ENV_PREFIX + "RUNS_DIR": os.path.join(home, "runs"),
+        OPTION_ENV_PREFIX + "LEDGER_PATH": os.path.join(home, "ledger.jsonl"),
+    })
+    env.update(extra or {})
     return env
 
 
@@ -483,10 +495,10 @@ class TestMalformedInput(ServerTestCase):
 
 
     def test_too_deeply_nested_line_is_a_parse_error(self):
-        server = self.start()
+        server = self.start(env=home_env(self))
         server.initialize()
         server.send({"jsonrpc": "2.0", "id": "call", "method": "tools/call", "params": {
-            "name": PING_TOOL, "arguments": {"sleep_seconds": 0.2}}})
+            "name": DETAILS_TOOL, "arguments": {"section": "overview", "run_id": "no-such-id"}}})
         server.send_raw(b"[" * DEEP_NESTING + b"\n")
         server.send({"jsonrpc": "2.0", "id": "after", "method": "ping"})
         replies = {}
@@ -594,8 +606,8 @@ class TestManifestRead(ServerTestCase):
         env = clean_env({OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): FAKE_KEY})
         server = self.start(command=command, env=env)
         self.assertEqual(server.initialize()["result"]["serverInfo"]["version"], "unknown")
-        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
-        self.assertEqual(report["options"], {})
+        tools = server.request(1, "tools/list")["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in tools], list(TOOL_NAMES))
         self.assertEqual(server.close(), 0)
         self.assertIn(b"cannot read the plugin manifest", server.stderr)
         self.assertNotIn(b"Traceback", server.stderr)
@@ -606,26 +618,6 @@ class TestManifestRead(ServerTestCase):
         self.assertEqual(server.initialize()["result"]["serverInfo"]["version"], "unknown")
         self.assertEqual(server.close(), 0)
         self.assertIn(b"plugin manifest", server.stderr)
-
-    def test_key_is_excluded_by_variable_name(self):
-        manifest = load_manifest()
-        plain = {"type": "string", "title": "T", "description": "D."}
-        manifest["userConfig"] = {
-            "chairman_model": dict(plain),
-            "OPENROUTER_API_KEY": dict(plain),
-            "OpenRouter_Api_Key": dict(plain),
-        }
-        env = clean_env({
-            OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): FAKE_KEY,
-            OPTION_ENV_PREFIX + "CHAIRMAN_MODEL": "x/y",
-        })
-        server = self.start(command=plugin_copy(self, json.dumps(manifest)), env=env)
-        server.initialize()
-        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
-        self.assertEqual(report["options"], {"chairman_model": "x/y"})
-        self.assertIs(report["key_present"], True)
-        self.assertEqual(server.close(), 0)
-        self.assertNotIn(FAKE_KEY.encode("utf-8"), server.stdout + server.stderr)
 
 
 class TestOutput(unittest.TestCase):
@@ -674,108 +666,13 @@ class TestTools(ServerTestCase):
         server = self.start()
         server.initialize()
         tools = self.list_tools(server)
-        self.assertEqual(set(tools), {PING_TOOL, MARKED_TOOL})
+        self.assertEqual(set(tools), set(TOOL_NAMES))
         for tool in tools.values():
             self.assertIsInstance(tool["description"], str)
             schema = tool["inputSchema"]
-            self.assertIsInstance(schema, dict)
             self.assertEqual(schema["type"], "object")
-        props = tools[PING_TOOL]["inputSchema"]["properties"]
-        self.assertEqual(props["message"]["type"], "string")
-        self.assertEqual(props["sleep_seconds"]["type"], "number")
-        self.assertEqual(props["progress_every_seconds"]["type"], "number")
-        self.assertNotIn("required", tools[PING_TOOL]["inputSchema"])
-        self.assertEqual(tools[MARKED_TOOL]["inputSchema"].get("properties", {}), {})
-        self.assertIs(tools[MARKED_TOOL]["_meta"][MARKER], True)
-        self.assertNotIn(MARKER, tools[PING_TOOL].get("_meta", {}))
-        raw = [l for l in server.raw_lines if b'"list"' in l][0]
-        self.assertIn(b'"anthropic/requiresUserInteraction": true', raw.replace(b'":true', b'": true'))
-        self.assertEqual(server.close(), 0)
-
-    def test_council_ping_reports_environment(self):
-        data_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, data_dir)
-        env = clean_env({
-            "CLAUDE_PLUGIN_ROOT": REPO_ROOT,
-            "CLAUDE_PLUGIN_DATA": data_dir,
-            "CLAUDE_PROJECT_DIR": "/some/project",
-            OPTION_ENV_PREFIX + "COUNCIL_MODELS": '["a/b","c/d"]',
-            OPTION_ENV_PREFIX + "PER_RUN_LIMIT_USD": "2.5",
-            OPTION_ENV_PREFIX + "SAVE_RUNS": "true",
-            OPTION_ENV_PREFIX + "RUNS_DIR": "",
-        })
-        server = self.start(cwd=data_dir, env=env)
-        server.initialize()
-        reply = server.request(21, "tools/call", {
-            "name": PING_TOOL,
-            "arguments": {"message": "hello"},
-            "_meta": {"progressToken": "tok", "claudecode/toolUseId": "x"},
-            "extraField": 1,
-        })
-        report = call_result_json(self, reply)
-        self.assertEqual(report["message"], "hello")
-        self.assertIs(report["key_present"], False)
-        self.assertEqual(report["options"], {
-            "council_models": '["a/b","c/d"]',
-            "chairman_model": None,
-            "checker_model": None,
-            "checker_max_passes": None,
-            "confidence_high_agreement": None,
-            "confidence_medium_agreement": None,
-            "confidence_ranking_consensus": None,
-            "confidence_ranking_min_voters": None,
-            "staleness_days": None,
-            "per_run_limit_usd": "2.5",
-            "monthly_limit_usd": None,
-            "save_runs": "true",
-            "runs_dir": "",
-            "min_answers": None,
-            "request_timeout_seconds": None,
-            "max_output_tokens": None,
-            "ledger_path": None,
-            "estimate_answer_tokens": None,
-            "estimate_reasoning_multiplier": None,
-            "estimate_bytes_per_token": None,
-            "details_max_chars": None,
-            "run_deadline_seconds": None,
-            "ticket_lifetime_seconds": None,
-            "run_lifetime_seconds": None,
-        })
-        self.assertEqual(report["sys_executable"], sys.executable)
-        self.assertIsInstance(report["sys_version"], str)
-        self.assertEqual(os.path.realpath(report["cwd"]), os.path.realpath(data_dir))
-        self.assertEqual(report["sys_path"][0], REPO_ROOT)
-        self.assertNotIn(data_dir, report["sys_path"])
-        self.assertEqual(report["plugin_root"], REPO_ROOT)
-        self.assertEqual(report["plugin_data"], data_dir)
-        self.assertEqual(report["project_dir"], "/some/project")
-        self.assertEqual(sorted(report["extra_param_fields"]), ["_meta", "extraField"])
-        self.assertEqual(sorted(report["meta_keys"]), ["claudecode/toolUseId", "progressToken"])
-        self.assertEqual(server.close(), 0)
-
-    def test_council_ping_absent_values_are_null(self):
-        server = self.start()
-        server.initialize()
-        report = call_result_json(self, server.request(22, "tools/call", {"name": PING_TOOL}))
-        self.assertNotIn("message", {k for k, v in report.items() if v is not None})
-        self.assertIsNone(report["plugin_root"])
-        self.assertIsNone(report["plugin_data"])
-        self.assertIsNone(report["project_dir"])
-        self.assertTrue(all(v is None for v in report["options"].values()))
-        self.assertNotIn(API_KEY_OPTION, report["options"])
-        self.assertEqual(report["extra_param_fields"], [])
-        self.assertEqual(report["meta_keys"], [])
-        self.assertEqual(server.close(), 0)
-
-    def test_marked_tool_returns_fixed_text(self):
-        server = self.start()
-        server.initialize()
-        for req_id in (31, 32):
-            reply = server.request(req_id, "tools/call", {"name": MARKED_TOOL, "arguments": {}})
-            self.assertEqual(reply["result"], {
-                "content": [{"type": "text", "text": MARKED_TOOL_TEXT}],
-                "isError": False,
-            })
+            self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(tools[DETAILS_TOOL]["inputSchema"]["required"], ["section"])
         self.assertEqual(server.close(), 0)
 
     def test_unknown_tool_is_a_protocol_error(self):
@@ -786,119 +683,20 @@ class TestTools(ServerTestCase):
         self.assertEqual(server.close(), 0)
 
     def test_bad_arguments_are_tool_errors(self):
-        server = self.start()
+        server = self.start(env=home_env(self))
         server.initialize()
         bad = [
-            {"sleep_seconds": -1},
-            {"sleep_seconds": 1e9},
-            {"sleep_seconds": "1"},
-            {"sleep_seconds": True},
-            {"progress_every_seconds": 0},
-            {"message": 5},
-            {"unexpected": 1},
+            {"section": 5},
+            {"section": "overview", "item": 3},
+            {"section": "overview", "run_id": None},
+            {"section": "overview", "unexpected": 1},
         ]
         for n, args in enumerate(bad):
-            reply = server.request(50 + n, "tools/call", {"name": PING_TOOL, "arguments": args})
+            reply = server.request(50 + n, "tools/call", {"name": DETAILS_TOOL, "arguments": args})
             self.assertIs(reply["result"]["isError"], True, args)
             self.assertEqual(reply["result"]["content"][0]["type"], "text")
-        reply = server.request(60, "tools/call", {"name": PING_TOOL, "arguments": [1]})
+        reply = server.request(60, "tools/call", {"name": DETAILS_TOOL, "arguments": [1]})
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
-        self.assertEqual(server.close(), 0)
-
-    def test_numbers_out_of_range_take_the_documented_path(self):
-        server = self.start()
-        server.initialize()
-        cases = {
-            "sleep_seconds": ("600", [10 ** 400, -10 ** 400, float("nan"), float("inf"),
-                                      float("-inf"), -1, -0.001, 600.0001, True, False,
-                                      "1", None, [1]]),
-            "progress_every_seconds": ("0.05", [10 ** 400, float("nan"), float("inf"),
-                                                0.01, -1, True, "1"]),
-        }
-        req_id = 100
-        for argument, (bound, values) in cases.items():
-            texts = set()
-            for value in values:
-                req_id += 1
-                reply = server.request(req_id, "tools/call", {
-                    "name": PING_TOOL, "arguments": {argument: value}})
-                self.assertIn("result", reply, (argument, value, reply))
-                self.assertIs(reply["result"]["isError"], True, (argument, value))
-                texts.add(reply["result"]["content"][0]["text"])
-            self.assertEqual(len(texts), 1, texts)
-            text = texts.pop()
-            self.assertTrue(text.startswith("The %s argument " % argument), text)
-            self.assertIn(bound, text)
-            self.assertIn("send", text)
-            self.assertTrue(text.endswith("."), text)
-        self.assertEqual(server.close(), 0)
-
-
-class TestSleepingCalls(ServerTestCase):
-    def test_progress_only_with_token_and_reader_not_blocked(self):
-        server = self.start()
-        server.initialize()
-        server.send({"jsonrpc": "2.0", "id": "with", "method": "tools/call", "params": {
-            "name": PING_TOOL,
-            "arguments": {"sleep_seconds": 0.3, "progress_every_seconds": 0.05},
-            "_meta": {"progressToken": "tok-1"},
-        }})
-        server.send({"jsonrpc": "2.0", "id": "without", "method": "tools/call", "params": {
-            "name": PING_TOOL,
-            "arguments": {"sleep_seconds": 0.3, "progress_every_seconds": 0.05},
-        }})
-        progress, replies = [], {}
-        while len(replies) < 2:
-            msg = server.recv()
-            if msg.get("method") == "notifications/progress":
-                progress.append(msg)
-            else:
-                replies[msg["id"]] = msg
-        self.assertGreaterEqual(len(progress), 2)
-        values = []
-        for note in progress:
-            self.assertNotIn("id", note)
-            self.assertEqual(note["params"]["progressToken"], "tok-1")
-            values.append(note["params"]["progress"])
-        self.assertEqual(values, sorted(set(values)), "progress must strictly increase")
-        for req_id in ("with", "without"):
-            self.assertIs(replies[req_id]["result"]["isError"], False)
-        self.assertEqual(server.close(), 0)
-
-    def test_reader_not_blocked_by_a_sleeping_call(self):
-        server = self.start()
-        server.initialize()
-        server.send({"jsonrpc": "2.0", "id": "long", "method": "tools/call", "params": {
-            "name": PING_TOOL, "arguments": {"sleep_seconds": 30}}})
-        server.send({"jsonrpc": "2.0", "id": "mid", "method": "ping"})
-        self.assertEqual(server.recv(), {"jsonrpc": "2.0", "id": "mid", "result": {}})
-        self.assertEqual(server.close(), 0)
-
-    def test_cancelled_call_sends_nothing_further(self):
-        server = self.start()
-        server.initialize()
-        sleep = 0.4
-        started = time.monotonic()
-        server.send({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {
-            "name": PING_TOOL,
-            "arguments": {"sleep_seconds": sleep, "progress_every_seconds": 0.05},
-            "_meta": {"progressToken": 770},
-        }})
-        first = server.recv()
-        self.assertEqual(first.get("method"), "notifications/progress")
-        server.send({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                     "params": {"requestId": 77, "reason": "test"}})
-        server.send({"jsonrpc": "2.0", "id": "after-cancel", "method": "ping"})
-        # Progress written before the cancel was read may still be queued;
-        # anything after the ping reply was written after the cancel.
-        while True:
-            msg = server.recv()
-            if msg.get("id") == "after-cancel":
-                break
-            self.assertEqual(msg.get("method"), "notifications/progress", msg)
-        remaining = started + sleep + 0.2 - time.monotonic()
-        later = server.drain(max(remaining, 0.05))
-        self.assertEqual(later, [], "messages after cancellation")
         self.assertEqual(server.close(), 0)
 
 
@@ -913,27 +711,21 @@ class TestStartCommand(ServerTestCase):
         )
         os.mkdir(os.path.join(decoy, "backend"))
         for rel in ("json.py", os.path.join("backend", "__init__.py"),
-                    os.path.join("backend", "mcp_server.py")):
+                    os.path.join("backend", "mcp_server.py"), os.path.join("backend", "config.py"),
+                    os.path.join("backend", "orchestrator.py"), os.path.join("backend", "gate.py")):
             with open(os.path.join(decoy, rel), "w", encoding="utf-8") as handle:
                 handle.write(trap)
         return decoy, marker
 
     def test_decoys_in_cwd_and_pythonpath_are_not_imported(self):
         decoy, marker = self.make_decoy()
-        env = clean_env({"PYTHONPATH": decoy})
-        server = self.start(cwd=decoy, env=env)
+        server = self.start(cwd=decoy, env=home_env(self, {"PYTHONPATH": decoy}))
         server.initialize()
-        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
+        reply = server.request(1, "tools/call", {"name": DETAILS_TOOL,
+                                                 "arguments": {"section": "overview"}})
+        self.assertIs(reply["result"]["isError"], False, reply)
         self.assertEqual(server.close(), 0)
         self.assertFalse(os.path.exists(marker), "a decoy module ran")
-        self.assertEqual(report["server_file"], SERVER_PATH)
-        self.assertEqual(report["backend_origin"],
-                         os.path.join(REPO_ROOT, "backend", "__init__.py"))
-        json_dir = os.path.dirname(os.path.realpath(report["json_file"]))
-        self.assertEqual(json_dir, os.path.dirname(os.path.realpath(json.__file__)))
-        self.assertFalse(os.path.realpath(report["json_file"]).startswith(
-            os.path.realpath(decoy)))
-        self.assertNotIn(decoy, report["sys_path"])
 
 
 class TestProtocolLog(ServerTestCase):
@@ -972,28 +764,12 @@ class TestProtocolLog(ServerTestCase):
         self.assertEqual(os.listdir(tmp), [])
 
 
-class TestKeyPresence(ServerTestCase):
-    def key_report(self, value):
-        env = clean_env({OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): value})
-        server = self.start(env=env)
-        server.initialize()
-        report = call_result_json(self, server.request(1, "tools/call", {"name": PING_TOOL}))
-        self.assertEqual(server.close(), 0)
-        return report["key_present"], report["key_placeholder_unsubstituted"]
-
-    def test_empty_key_is_not_present(self):
-        self.assertEqual(self.key_report(""), (False, False))
-
-    def test_unsubstituted_placeholder_is_flagged(self):
-        self.assertEqual(self.key_report("${user_config.%s}" % API_KEY_OPTION), (True, True))
-
-
 class TestSecrecy(ServerTestCase):
     def test_key_never_appears_in_any_output(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         log_path = os.path.join(tmp, "protocol.log")
-        env = clean_env({
+        env = home_env(self, {
             OPTION_ENV_PREFIX + API_KEY_OPTION.upper(): FAKE_KEY,
             OPTION_ENV_PREFIX + "CHAIRMAN_MODEL": "x/y",
             LOG_ENV: log_path,
@@ -1001,46 +777,27 @@ class TestSecrecy(ServerTestCase):
         server = self.start(env=env)
         server.initialize()
         server.send_raw(b"not json\n")
-        report = call_result_json(self, server.request(
-            1, "tools/call", {"name": PING_TOOL, "arguments": {"message": "m"},
-                              "_meta": {"progressToken": 1}}))
-        self.assertIs(report["key_present"], True)
-        server.request(2, "tools/call", {"name": MARKED_TOOL})
-        server.request(3, "tools/call", {"name": PING_TOOL, "arguments": {"sleep_seconds": "x"}})
-        server.request(4, "no/such")
-        server.send({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
-            "name": PING_TOOL, "arguments": {"sleep_seconds": 0.15, "progress_every_seconds": 0.05},
-            "_meta": {"progressToken": "t5"}}})
-        while server.recv().get("id") != 5:
-            pass
+        texts = []
+        for req_id, params in (
+                (1, {"name": DETAILS_TOOL, "arguments": {"section": "overview"}}),
+                (2, {"name": "council_start", "arguments": {"package": {}},
+                     "_meta": {"progressToken": 1}}),
+                (3, {"name": "council_run", "arguments": {"run_id": 7}}),
+                (4, {"name": DETAILS_TOOL, "arguments": {"section": 5}})):
+            reply = server.request(req_id, "tools/call", params)
+            texts.append(reply["result"]["content"][0]["text"])
+        server.request(5, "no/such")
         self.assertEqual(server.close(), 0)
         with open(log_path, encoding="utf-8") as handle:
             log_text = handle.read()
-        tool_texts = []
-        for line in server.raw_lines:
-            result = json.loads(line.decode("utf-8")).get("result")
-            if isinstance(result, dict) and isinstance(result.get("content"), list):
-                tool_texts.extend(item["text"] for item in result["content"])
-        self.assertEqual(len(tool_texts), 4)
         streams = [("stdout", server.stdout.decode("utf-8")),
                    ("stderr", server.stderr.decode("utf-8", "replace")),
                    ("protocol log", log_text)]
-        streams += [("tool result %d" % n, text) for n, text in enumerate(tool_texts)]
+        streams += [("tool result %d" % n, text) for n, text in enumerate(texts)]
         windows = [FAKE_KEY[i:i + 8] for i in range(len(FAKE_KEY) - 7)]
         for name, text in streams:
             for window in windows:
                 self.assertNotIn(window, text, name)
-        # Only presence is reported: no value anywhere carries the key's length.
-        for text in tool_texts:
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = text
-            for leaf in leaves(parsed):
-                if isinstance(leaf, bool):
-                    continue
-                self.assertNotEqual(leaf, len(FAKE_KEY), text)
-                self.assertNotEqual(leaf, str(len(FAKE_KEY)), text)
 
 
 if __name__ == "__main__":

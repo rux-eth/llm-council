@@ -28,6 +28,7 @@ for _path in (REPO_ROOT, TESTS_DIR):
 
 from backend import gate  # noqa: E402
 import test_mcp_server as server_tests  # noqa: E402
+import council_launcher as launcher  # noqa: E402
 from test_gate import (  # noqa: E402
     FAKE_KEY, OTHER_KEY, KEY_40, KEY_41, SESSION_A, SESSION_B, PROMPT_1, RUN_1, RUN_2,
     TOOL_USE_1, TOOL_USE_2, START, CHECK, RUN, Clock, expected_gate_key, expected_name,
@@ -337,8 +338,8 @@ class TestRunCalls(HookCase):
         server.create_run_record(RUN_2, SESSION_A, 1)
         server.record_pass(RUN_2)
         self.assert_denied(pre_input(CHECK, run_id=RUN_2, mode="plan"), gate.REASON_RUN_LIMITS)
-        self.server_gate(Clock(time.time() - 3605)).create_run_record("run-old", SESSION_A, 2)
-        self.assert_denied(pre_input(RUN, run_id="run-old", mode="plan"), gate.REASON_RUN_EXPIRED)
+        self.server_gate(Clock(time.time() - 3605)).create_run_record("20261126T110000Z-00000000000000aa", SESSION_A, 2)
+        self.assert_denied(pre_input(RUN, run_id="20261126T110000Z-00000000000000aa", mode="plan"), gate.REASON_RUN_EXPIRED)
 
     def test_forged_altered_or_mismatched_run_records_are_denied(self):
         os.makedirs(self.folder)
@@ -600,12 +601,20 @@ class TestGatedNamesAtTheServer(HookCase):
     def test_shipped_dispatch_refuses_every_gated_call(self):
         self.expand(expansion_input())
         self.assertEqual(self.decide(pre_input(START))[0], "allow")
-        server = self.start_server()
+        # The same dispatch served by the test launcher, with an empty script, so
+        # no request can leave the process.
+        script = os.path.join(self.data, "script.json")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        requests = os.path.join(self.data, "requests.jsonl")
+        server = self.start_server(launcher.command(script, requests, sys.executable))
         tools = server.request(1, "tools/list")["result"]["tools"]
-        self.assertFalse({t["name"] for t in tools} & set(gate.GATED_TOOLS))
-        # The hook's ticket verifies at the server: accepted, then no handler.
-        self.assertEqual(self.call(server, 2, START, tool_use_id=TOOL_USE_1),
-                         (True, gate.REFUSE_NOT_AVAILABLE))
+        self.assertEqual({t["name"] for t in tools} & set(gate.GATED_TOOLS), set(gate.GATED_TOOLS))
+        # The hook's ticket verifies at the server: accepted, then the real handler
+        # refuses the missing package before any request.
+        error, text = self.call(server, 2, START, tool_use_id=TOOL_USE_1)
+        self.assertTrue(error)
+        self.assertTrue(text.startswith("The context package must be a JSON object"), text)
         self.assertTrue(os.path.exists(os.path.join(
             self.folder, expected_name("ticket", [TOOL_USE_1]) + ".used")))
         self.assertEqual(self.call(server, 3, START, tool_use_id=TOOL_USE_1),
@@ -619,6 +628,8 @@ class TestGatedNamesAtTheServer(HookCase):
                          (True, gate.REFUSE_MALFORMED_CALL))
         self.assertEqual(server.close(), 0)
         self.assert_no_secret(server.stdout + server.stderr)
+        with open(requests, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "")
 
     def test_stub_handler_runs_only_after_an_accepted_ticket(self):
         server = self.start_server([sys.executable, "-I", "-c", STUB_SERVER_DRIVER, SERVER_PATH])
@@ -635,7 +646,7 @@ class TestGatedNamesAtTheServer(HookCase):
     def test_server_names_agree_with_the_gate(self):
         module = server_tests.load_server_module()
         self.assertEqual(tuple(module.GATED_TOOL_NAMES), tuple(gate.GATED_TOOLS))
-        self.assertEqual(module.GATED_HANDLERS, {})
+        self.assertEqual(set(module.GATED_HANDLERS), set(gate.GATED_TOOLS))
 
 
 class TestNearlyRightTagsAtTheHook(HookCase):
@@ -718,7 +729,7 @@ class TestNonRegularRecordNamesAtTheHook(HookCase):
 
     def test_run_name(self):
         for index, form in enumerate(self.FORMS):
-            run_id = "run-form-%d" % index
+            run_id = "20261126T120000Z-%016x" % index
             self.place(form, "run", [run_id], run_body(run_id, SESSION_A, int(time.time())))
             decision, _ = self.quick_decision(pre_input(CHECK, run_id=run_id,
                                                         tool_use_id="toolu_form_%d" % index))
@@ -750,6 +761,17 @@ class TestLinkedGateFolderAtTheHook(HookCase):
         self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o755)
         self.assertEqual(sorted(os.listdir(outside)), before)
         self.assertTrue(os.path.islink(self.folder))
+
+
+
+class TestRunIdFormAtTheHook(HookCase):
+    def test_run_id_of_another_form_is_malformed_before_any_file_is_read(self):
+        forms = ("run-1", RUN_1 + "\n", RUN_1.upper(), "../" + RUN_1, RUN_1 + "0", "")
+        for number, run_id in enumerate(forms):
+            for tool in (CHECK, RUN):
+                payload = pre_input(tool, run_id=run_id, tool_use_id="toolu_form_%d" % number)
+                self.assertEqual(self.decide(payload), ("deny", gate.REASON_MALFORMED), run_id)
+        self.assertFalse(os.path.exists(self.folder))
 
 
 if __name__ == "__main__":

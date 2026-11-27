@@ -1065,7 +1065,7 @@ class TestNonRegularRecordNames(GateCase):
 
     def test_run_name(self):
         for index, form in enumerate(FORMS):
-            run_id = "run-form-%d" % index
+            run_id = "20261126T120000Z-%016x" % index
             self.place(form, "run", [run_id], run_body(run_id, SESSION_A, self.base))
             tool_use_id = "toolu_form_%d" % index
             self.put_ticket(tool_use_id, CHECK, run_id=run_id)
@@ -1131,6 +1131,26 @@ class TestLinkedGateFolder(GateCase):
         self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o755)
         self.assertEqual(sorted(os.listdir(outside)), before)
         self.assertTrue(os.path.islink(self.folder))
+
+
+
+class TestRunIdForm(unittest.TestCase):
+    def test_run_id_of_another_form_is_malformed_before_any_file_is_read(self):
+        # No gate folder is configured: any check that reached a file would get
+        # another refusal than the malformed-call one.
+        server = gate.ServerGate({"CLAUDE_PLUGIN_OPTION_OPENROUTER_API_KEY": FAKE_KEY})
+        for run_id in ("run-1", RUN_1 + "\n", RUN_1.upper(), "../" + RUN_1, RUN_1 + "0", ""):
+            for tool in (CHECK, RUN):
+                self.assertEqual(server.consume_ticket(tool, TOOL_USE_1, run_id),
+                                 gate.REFUSE_MALFORMED_CALL, run_id)
+        self.assertNotEqual(server.consume_ticket(CHECK, TOOL_USE_1, RUN_1),
+                            gate.REFUSE_MALFORMED_CALL)
+
+
+class TestModelStartedReason(unittest.TestCase):
+    def test_reason_says_that_nothing_runs_without_an_answer(self):
+        self.assertTrue(gate.REASON_MODEL_STARTED.endswith(
+            "typing /llm-council:council. If nobody answers, nothing runs."))
 
 
 if __name__ == "__main__":
