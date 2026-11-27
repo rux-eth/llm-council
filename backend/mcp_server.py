@@ -363,9 +363,10 @@ def compose_outcome(outcome):
         head.append(LINE_RUN_ID.format(run_id=parts["run_id"]))
     if "pass_number" in parts:
         head.append(LINE_PASS.format(
-            number=parts["pass_number"], status=_known(parts.get("pass_status"), CHECKER_STATUSES),
+            number=parts["pass_number"],
+            status=_known(parts.get("pass_status"), checker.PASS_STATUSES),
             verdict=_known(parts.get("verdict"), checker.VERDICTS),
-            state=_known(parts.get("checker_status"), CHECKER_STATUSES)))
+            state=_known(parts.get("checker_status"), checker.CHECKER_STATUSES)))
     if "status" in parts:
         head.append(LINE_STATUS.format(status=_known(parts["status"], RUN_STATUSES)))
     if "confidence_label" in parts:
@@ -426,10 +427,6 @@ def compose_outcome(outcome):
     if tail:
         text += "\n\n" + storage.NOTICE + "\n" + "\n".join(tail)
     return text
-
-
-CHECKER_STATUSES = (checker.STATUS_OK, checker.STATUS_CALL_FAILED, checker.STATUS_MALFORMED,
-                    checker.STATUS_NOT_RUN)
 
 
 def _constants(module, prefix):
@@ -656,8 +653,7 @@ class Server:
             return
         if name == TOOL_DETAILS:
             # Free and quick: answered here, on the reader thread.
-            self.out.send(result_response(req_id, self.finish(self.safely(self.run_details,
-                                                                          arguments))))
+            self.out.send(result_response(req_id, self.finished(self.run_details, arguments)))
             return
         call = Call(req_id, self)
         with self._calls_lock:
@@ -681,11 +677,25 @@ class Server:
             item["text"] = guard_secrets(item["text"], self.secrets)
         return result
 
+    def finished(self, step, *args):
+        """The result of `step`, through the key guard. A fault in either one
+        still answers the call, with the fault sentence, which holds only the
+        error's type name."""
+        result = self.safely(step, *args)
+        if result is None:
+            return None
+        try:
+            return self.finish(result)
+        except Exception as exc:  # the call must still be answered
+            diag("finishing a tool result failed (%s)" % type(exc).__name__)
+            return text_result(RESULT_FAULT_MESSAGE.format(error_type=type(exc).__name__),
+                               is_error=True)
+
     def run_call(self, call, name, arguments, params):
         try:
-            result = self.safely(self.run_gated, call, name, arguments, params)
+            result = self.finished(self.run_gated, call, name, arguments, params)
             if result is not None:
-                self.out.send(result_response(call.req_id, self.finish(result)), call)
+                self.out.send(result_response(call.req_id, result), call)
         finally:
             with self._calls_lock:
                 if self._calls.get(call.req_id) is call:
