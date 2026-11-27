@@ -314,12 +314,40 @@ class TestModuleContract(unittest.TestCase):
         self.assertNotIn("os.environ", source)
         self.assertNotIn("getenv", source)
 
-    def test_server_neither_imports_it_nor_names_a_paid_tool(self):
+    def test_server_does_not_import_it_and_no_paid_tool_can_run(self):
+        # The server names the three gated tools in one place only, so that a
+        # call to one goes through the permission gate's ticket check. None of
+        # them has a handler, and nothing in the file gives one a handler.
         with open(SERVER_PATH, encoding="utf-8") as handle:
             source = handle.read()
         self.assertNotIn("orchestrat", source)
-        for name in ("council_start", "council_check", "council_run", "council_details"):
-            self.assertNotIn(name, source)
+        self.assertNotIn("council_details", source)
+        tree = ast.parse(source)
+
+        def assigned(name):
+            return [node.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == name
+                            for target in node.targets)]
+
+        names = assigned("GATED_TOOL_NAMES")
+        self.assertEqual(len(names), 1)
+        self.assertEqual([element.value for element in names[0].elts],
+                         ["council_start", "council_check", "council_run"])
+        for name in ("council_start", "council_check", "council_run"):
+            self.assertEqual(source.count(name), 1)
+
+        handlers = assigned("GATED_HANDLERS")
+        self.assertEqual(len(handlers), 1)
+        self.assertIsInstance(handlers[0], ast.Dict)
+        self.assertEqual(handlers[0].keys, [])
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                self.assertFalse(isinstance(node.value, ast.Name)
+                                 and node.value.id == "GATED_HANDLERS")
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and node.value.id == "GATED_HANDLERS":
+                self.assertEqual(node.attr, "get")
 
 
 # -- Criteria 2 and 33: full runs, counts and saved forms --------------------
