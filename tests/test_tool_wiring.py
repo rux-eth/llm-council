@@ -621,10 +621,6 @@ class TestReadme(unittest.TestCase):
         self.assertNotIn("—", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # -- Every code-written line, written out by hand ---------------------------------
 
 # A prompt price of 0 leaves only output in the estimate. Defaults: 4 council
@@ -965,3 +961,7 @@ class TestShippedEntryPoint(unittest.TestCase):
         hits = [(name, getattr(node, "lineno", None)) for node in ast.walk(tree)
                 for name in _names_used(node) if name in forbidden]
         self.assertEqual(hits, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
