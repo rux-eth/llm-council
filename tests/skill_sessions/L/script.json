@@ -1,0 +1,10 @@
+{
+  "replies": {
+    "chairman": [
+      {
+        "preset": "chairman_full",
+        "delay_seconds": 150
+      }
+    ]
+  }
+}

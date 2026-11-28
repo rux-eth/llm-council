@@ -1,0 +1,22 @@
+{
+  "kind": "D",
+  "what_it_is": "A typed run in plan mode: the start, the check and the run each prompt.",
+  "how_to_run": "One -p process in plan mode with the prompt as text and stream-json output.",
+  "permission_mode": "plan",
+  "plugin_options": {},
+  "key": "made-up",
+  "stand_in_answers": "yes, each time",
+  "project_files": [
+    "notes/cache-sizes.md",
+    "config/build.toml"
+  ],
+  "setup": [
+    "copy project/ into the scratch project folder"
+  ],
+  "turns": [
+    {
+      "typed_command": true,
+      "prompt": "/llm-council:council Should the build cache live on the local disk or in the shared storage bucket? The cache sizes are in notes/cache-sizes.md."
+    }
+  ]
+}

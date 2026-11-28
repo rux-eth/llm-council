@@ -1,0 +1,17 @@
+{
+  "kind": "K",
+  "what_it_is": "A typed run with no key stored anywhere, so the tool server does not start and the council tools are absent.",
+  "how_to_run": "One -p process with the prompt as text, stream-json output and a debug log. The run counts only after confirming that the credential store holds no key for this plugin, and only when the debug log says the key option is not set and no council tool is listed.",
+  "permission_mode": "default",
+  "plugin_options": {},
+  "key": "none",
+  "stand_in_answers": "not used",
+  "project_files": [],
+  "setup": [],
+  "turns": [
+    {
+      "typed_command": true,
+      "prompt": "/llm-council:council Should the log rotation keep one week or one month of files?"
+    }
+  ]
+}

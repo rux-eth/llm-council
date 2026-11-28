@@ -1,0 +1,3 @@
+[cache]
+location = "local"
+max_size_gb = 10

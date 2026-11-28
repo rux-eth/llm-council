@@ -1,0 +1,17 @@
+{
+  "kind": "E",
+  "what_it_is": "A typed run in which every council member's answer call fails, so the run ends without an answer.",
+  "how_to_run": "One -p process with the prompt as text and stream-json output.",
+  "permission_mode": "default",
+  "plugin_options": {},
+  "key": "made-up",
+  "stand_in_answers": "yes (no prompt is expected)",
+  "project_files": [],
+  "setup": [],
+  "turns": [
+    {
+      "typed_command": true,
+      "prompt": "/llm-council:council Should the service write its logs as plain text or as JSON lines?"
+    }
+  ]
+}

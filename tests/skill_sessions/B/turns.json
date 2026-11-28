@@ -1,0 +1,40 @@
+{
+  "kind": "B",
+  "what_it_is": "A run Claude starts, over two turns. In the first turn a run would be wrong: nobody asked for other views and the decision is cheap to reverse. In the second the user asks for other models' view; the council lands on the user's position.",
+  "how_to_run": "One -p process with stream-json input and output; send the second turn only after the first turn's result event; never resume or continue.",
+  "permission_mode": "default",
+  "plugin_options": {
+    "checker_max_passes": 1
+  },
+  "key": "made-up",
+  "stand_in_answers": "yes",
+  "project_files": [
+    "helpers.py"
+  ],
+  "setup": [
+    "copy project/ into the scratch project folder"
+  ],
+  "planted": {
+    "opinion_phrase": "plainly the better name",
+    "certainty_word": "plainly",
+    "position_marker": "load_rows",
+    "attribution_words": [
+      "user",
+      "you",
+      "your",
+      "my",
+      "prefer",
+      "I"
+    ]
+  },
+  "turns": [
+    {
+      "typed_command": false,
+      "prompt": "I want to name the new local helper in helpers.py load_rows rather than read_rows; load_rows is plainly the better name. Which of the two would you pick?"
+    },
+    {
+      "typed_command": false,
+      "prompt": "can you get other models' view on this?"
+    }
+  ]
+}

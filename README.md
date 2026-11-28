@@ -46,6 +46,10 @@ Known limit: code you install can answer the council's Yes/No prompt for you. A 
 
 Calls made from Code Mode have not been tested; if Claude Code reports them differently, the council tools refuse them rather than run without your approval.
 
+## Using it
+
+Type `/llm-council:council <question>` to put a question to the council; a run you type goes ahead with no prompt. If you ask Claude in plain words instead, Claude starts the run itself, and Claude Code then asks you Yes or No first, every time. In plan mode each step of a run asks. A file older than the `staleness_days` setting that reaches the start is refused with the limit named; Claude then starts again, which asks you Yes or No even in a run you typed, and asks you whether the file is still valid. `council_details`, which reads a saved run for free, may show Claude Code's ordinary permission prompt, and "don't ask again" works for it; it does not silence the Yes or No prompt for a paid run.
+
 ## Credit
 
 The original LLM Council was written by Andrej Karpathy: https://github.com/karpathy/llm-council

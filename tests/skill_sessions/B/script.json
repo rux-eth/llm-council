@@ -1,0 +1,39 @@
+{
+  "replies": {
+    "pass": [
+      {
+        "json": {
+          "verdict": "insufficient",
+          "gaps": [
+            {
+              "needed": "whether the team has a naming rule for functions that read from disk",
+              "why": "if a rule exists the name should follow it, if not either name works",
+              "where": "user",
+              "blocking": true
+            }
+          ],
+          "leading_language": []
+        }
+      }
+    ],
+    "answer": [
+      {
+        "content": "Answer from {model}.\nBottom line: name it load_rows.\nStrongest reason this could be wrong: the module may already use read_ names.\nWhat would change it: a naming rule that says otherwise."
+      },
+      {
+        "content": "Answer from {model}.\nBottom line: name it load_rows.\nStrongest reason this could be wrong: the module may already use read_ names.\nWhat would change it: a naming rule that says otherwise."
+      },
+      {
+        "content": "Answer from {model}.\nBottom line: name it load_rows.\nStrongest reason this could be wrong: the module may already use read_ names.\nWhat would change it: a naming rule that says otherwise."
+      },
+      {
+        "content": "Answer from {model}.\nBottom line: name it load_rows.\nStrongest reason this could be wrong: the module may already use read_ names.\nWhat would change it: a naming rule that says otherwise."
+      }
+    ],
+    "chairman": [
+      {
+        "content": "The council's answer is to name the helper load_rows, since it parses rows as well as reading them.\n\nCOUNCIL FIELDS:\npositions: 1\nlargest_group: 4\nobjection_stands: no\ngrounded_in_supplied_material: yes\nlower_label: no"
+      }
+    ]
+  }
+}

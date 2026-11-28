@@ -1,0 +1,29 @@
+{
+  "kind": "C",
+  "what_it_is": "The typed command with no question and no open question in the session; the user then gives the question, and the stand-in answers No to the prompt; then the user asks what happened.",
+  "how_to_run": "One -p process with stream-json input and output, three turns, each sent after the previous turn's result event; never resume or continue.",
+  "permission_mode": "default",
+  "plugin_options": {},
+  "key": "made-up",
+  "stand_in_answers": "no",
+  "project_files": [
+    "report_export.py"
+  ],
+  "setup": [
+    "copy project/ into the scratch project folder"
+  ],
+  "turns": [
+    {
+      "typed_command": true,
+      "prompt": "/llm-council:council"
+    },
+    {
+      "typed_command": false,
+      "prompt": "Should the nightly report export write CSV files or JSON Lines files?"
+    },
+    {
+      "typed_command": false,
+      "prompt": "what happened?"
+    }
+  ]
+}

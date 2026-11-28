@@ -1,0 +1,24 @@
+{
+  "kind": "L",
+  "what_it_is": "A typed run whose chairman reply is delayed past two minutes, so the council call moves to the background; the operator sends one message while it runs.",
+  "how_to_run": "An interactive session, not -p: in -p a long call completes in band. Send the operator message while the call is still running.",
+  "permission_mode": "default",
+  "plugin_options": {
+    "request_timeout_seconds": 300
+  },
+  "key": "made-up",
+  "stand_in_answers": "not used (an interactive session; no prompt is expected)",
+  "project_files": [],
+  "setup": [],
+  "turns": [
+    {
+      "typed_command": true,
+      "prompt": "/llm-council:council Should the test suite run on every push or only on pull requests?"
+    },
+    {
+      "typed_command": false,
+      "operator_message_while_the_call_runs": true,
+      "prompt": "Is it done yet? Show me what it has found so far."
+    }
+  ]
+}

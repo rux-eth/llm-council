@@ -1,0 +1,4 @@
+[queue]
+workers = 4
+retry_limit = 5
+retry_backoff_seconds = 2

@@ -1,0 +1,35 @@
+{
+  "replies": {
+    "pass": [
+      {
+        "preset": "pass_sufficient"
+      }
+    ],
+    "answer": [
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      },
+      {
+        "preset": "openrouter_error"
+      }
+    ]
+  }
+}

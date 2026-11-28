@@ -1,0 +1,23 @@
+{
+  "replies": {
+    "pass": [
+      {
+        "json": {
+          "verdict": "insufficient",
+          "gaps": [
+            {
+              "needed": "the cache settings in config/build.toml",
+              "why": "if the cache is shared already, moving it changes little",
+              "where": "file",
+              "blocking": false
+            }
+          ],
+          "leading_language": []
+        }
+      },
+      {
+        "preset": "pass_sufficient"
+      }
+    ]
+  }
+}
