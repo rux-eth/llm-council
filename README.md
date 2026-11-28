@@ -1,59 +1,208 @@
 # LLM Council
 
-This fork is being turned into a Claude Code plugin. The plugin will run the three-stage LLM council through OpenRouter and return a short answer with a confidence level. It will have no web frontend.
+LLM Council is a Claude Code plugin that puts one question to a council of language models through OpenRouter and gives you a short answer with a confidence level. It is for an answer that does not simply agree with you. Several models answer the question on their own, each reviews and ranks the others' answers without knowing which model wrote them, and a chairman model writes the final answer. Before the council runs, Claude builds a context package for the question, and a checker model reads it for missing facts. The confidence label is computed in code from the council's agreement, the reviews, the checker's result and the labels of the sources you supplied. The plugin runs inside Claude Code and has no web frontend.
 
-This is a work in progress. It is not usable yet.
+## Requirements
 
-The council stages in `backend/council.py` now run as plain functions that validate every ranking and record every call.
+- Claude Code. The plugin is tested with Claude Code 2.1.332.
+- `python3` on the path, Python 3.9 or later. The plugin uses the Python standard library only, so there is nothing else to install.
+- The plugin is tested on macOS only, with Python 3.9.6 and 3.15.2.
+- The plugin starts Python by the name `python3`. On Windows, and on some Linux systems, Python is installed under another name such as `python` or `py`; there, `python3` must also start Python 3.9 or later. This has not been tested.
+- On macOS, `/usr/bin/python3` comes with Apple's command line developer tools. What `python3` does on a Mac without those tools has not been tested, so install them, or another Python 3.9 or later, first.
 
-Settings are read in `backend/config.py`, which holds every setting's default and limits and refuses a value it cannot use with a sentence that names the setting. The same file checks every configured model id against OpenRouter's public model list before a run, so a retired or misspelled id is caught before any paid call.
+## Install
 
-A context checker reads each question's context before the council runs, and it can pass context that is still missing something, so a clean check is weak evidence that the context is complete.
+In a terminal:
 
-Cost controls are in `backend/costs.py`: it estimates a run's cost from the context's size and the listed prices, refuses a run above the per-run or monthly limit before any paid call, and records the date, cost, call kind and model id of every paid call in a spend ledger even when saving runs is off. The estimate is a guess and the actual cost can be higher, so also set a credit limit on your OpenRouter key itself, the only cap that holds if something bypasses the plugin.
+```
+claude plugin marketplace add rux-eth/llm-council
+claude plugin install llm-council@rux-eth
+```
 
-Saved runs are written and read back in `backend/storage.py`. When saving is on, each run is one JSON file, readable only by you, in the runs folder, which is `~/.llm-council/runs` unless the `runs_dir` setting names another. A saved run holds the question, whatever context was attached, including excerpts of files and their absolute paths, and the record of your stance, and each paid call's record in it holds the byte count of the prompt it sent and the times the call started and finished. Runs accumulate, since nothing deletes them, so remove old files from that folder by hand when you no longer need them. With `save_runs` off no run file is written, but the spend ledger still records every paid call. The details tool reads a saved run back in seven sections, quotes all text taken from the file, and cuts a reply longer than the `details_max_chars` setting, default 40000.
+Or in a Claude Code session:
 
-A run is put together in `backend/orchestrator.py`, which checks the context, the model ids, the cost limits and the runs folder before any paid call, then runs the checker passes and the council, records every paid call in the spend ledger and saves the run. A council run stops starting new model calls once it has gone on longer than the `run_deadline_seconds` setting, default 600 seconds; a call already under way finishes or times out on its own.
+```
+/plugin marketplace add rux-eth/llm-council
+/plugin install llm-council@rux-eth
+```
 
-The tool server, `backend/mcp_server.py`, offers four tools. `council_start` checks the context package, the model ids, the cost limits and the runs folder, then makes the first paid check of the context and returns the run id, the gaps it found and the cost estimate. `council_check` sends an improved package for one more paid check, if one is left. `council_run` runs the council and returns the answer with its confidence label. `council_details` reads one section of a saved run and costs nothing. The first three are paid and pass the permission gate; the server hands them to `backend/orchestrator.py`, words its result with every line the plugin wrote first and all model text quoted after them, and cuts a result longer than `details_max_chars`.
+The second command in a session opens Claude Code's plugin panel, where you confirm the install. Then store your OpenRouter key as the next section says.
 
-The tools have known limits. Only one run is in flight per session: a second paid call while one is running is refused at once, and its approval is used up by then. A run lives in the tool server's memory, so a server restart ends it, and a run can be run only once; start a new run after either. Closing the session while `council_run` is working leaves the saved run at the phase `council_running`. A long `council_run` can return its result in a later turn of an interactive session. If Claude Code's idle window for tool calls is set shorter than the longest model call, it can give up on the call while the run goes on and spends. The cost limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side. A start refused after the gate decided has used its approval, so a retry in the same turn asks again.
+Updates are not automatic. To update, run:
 
-The confidence label is computed in `backend/confidence.py` as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result, the checker's second look and the labels of the supplied sources. The chairman may then lower it by one step but never raise it.
+```
+claude plugin marketplace update rux-eth
+claude plugin update llm-council@rux-eth
+```
 
-The four labels mean this. High means every configured council model answered, the share of answers with the same bottom line is at or above the high threshold, no substantive objection stands, the checker is satisfied, the second look found no split in assumptions, the reviewers' rankings agree on a best answer, the chairman says the key claims rest on supplied material, of which at least one source was quoted by the user or came from an outside source, and the chairman did not ask to lower the label. Medium means one of two things: every condition for High held and the chairman lowered the label by one step; or the chairman did not ask to lower the label, the share of answers with the same bottom line reaches the medium threshold and no objection stands, but another condition for High is missing. Low means an answer is given and one of two things holds: the label was Medium and the chairman lowered it by one step; or the chairman did not lower the label and too few answers share the same bottom line, a substantive objection still stands, or the chairman's counts could not be used. Inconclusive means no confidence can be given: a gap in the context was still unresolved when the council ran, so the answer is given only conditionally, or the run did not finish with an answer, or the label was Low and the chairman lowered it by one step. The chairman can lower the label once, and only after every other signal has set it. A request to lower an Inconclusive label changes nothing, and a request is ignored when the chairman's counts could not be used.
+## The OpenRouter key
 
-Four settings hold the thresholds, and each default is a best guess that no source has tested:
+The plugin needs an OpenRouter API key. Installing from the terminal does not ask for it. In a Claude Code session, run `/plugin configure llm-council` and type the key into the form Claude Code opens. Type the key only into that form: never paste it into the chat, put it on a command line or write it into a file.
 
-- `confidence_high_agreement`, default 1.0: the share of answers that must share the same bottom line for High. At 1.0 every answer must.
-- `confidence_medium_agreement`, default 0.75: the same share for Medium. Three of four reaches it; two of three does not.
-- `confidence_ranking_consensus`, default 0.6666: the share of an answer's reviewers that must rank it first for the rankings to agree. It is written just under two thirds so that two of three reviewers pass.
-- `confidence_ranking_min_voters`, default 2: the fewest reviewers, other than the answer's author, that must have ranked an answer before the rankings can agree on it.
+The key is a sensitive setting, so Claude Code keeps it in the operating system's credential store, not in a settings file. This was observed on macOS, where the key is kept in the Keychain; other systems have not been checked. Claude Code passes the key only to the plugin's own processes, the tool server and the permission gate's hook. The plugin never writes the key to a file, a log, a saved run or a tool result.
 
-Each share must be above 0.5 and at most 1, the minimum number of reviewers must be at least 2, and the high share must not be below the medium share. A value outside these limits is refused by name, and the label never reaches High with such a value.
+An OpenRouter API key shorter than 41 characters is treated as unset, and every paid tool is then refused. A key stored for the plugin reaches every Claude Code session that loads the plugin, in every project.
 
-The label has known limits. Agreement between the reviewers' rankings has never been measured as a predictor of a correct answer. The code cannot tell which source an answer actually rests on: it relies on the chairman's statement and on the labels given to the supplied sources. The code also cannot tell whether the reviewers' first choice is the answer the chairman built on.
+Claude Code's configure command can take an empty value through standard input, which puts no key on the command line:
 
-The permission gate is in `hooks/gate.py` and `backend/gate.py`. A council run you start by typing `/llm-council:council` goes ahead without a prompt. A run Claude starts on its own shows you a Yes/No prompt first, every run, and one Yes covers that one run. In plan mode, or in a permission mode the gate does not know, a typed run shows the prompt too, and so does every further step of a run. The tool server refuses any paid call that does not carry a one-time approval written by the gate's hook for that very call, so with the plugin's hooks switched off every paid call is refused. An OpenRouter API key shorter than 41 characters is treated as unset by the gate, and every paid tool is then refused.
+```
+echo '{"openrouter_api_key": ""}' | claude plugin configure llm-council@rux-eth --values-stdin
+```
+
+This command has not been checked to clear a required option such as the key. To confirm, run `claude plugin configure llm-council@rux-eth` with no input: it lists each option and whether it is set.
+
+Uninstalling the plugin with `claude plugin uninstall llm-council@rux-eth` leaves your saved runs and the spend ledger in place. Whether an uninstall also removes the stored key has not been checked, so remove the key first.
+
+## Using it
+
+Type `/llm-council:council <question>` to put a question to the council; a run you type goes ahead with no prompt. If you ask Claude in plain words instead, Claude starts the run itself, and Claude Code then asks you Yes or No first, every time. In plan mode each step of a run asks. A file older than the `staleness_days` setting that reaches the start is refused with the limit named; Claude then starts again, which asks you Yes or No even in a run you typed, and asks you whether the file is still valid. `council_details`, which reads a saved run for free, may show Claude Code's ordinary permission prompt, and "don't ask again" works for it; it does not silence the Yes or No prompt for a paid run.
+
+The short form `/council` has been seen to count as a typed run too. Type the question on the same line as the command. When the command was typed with no question and the question came in the next message, a small model has been seen to answer the question itself instead of starting a run; after the plugin's instructions were reworded it still did so in one of three sessions. The larger models tried did not.
+
+A run goes like this. Claude builds the context package from the conversation and the files it has read: the question, the facts, the sources with a label each, any candidate answers, and a record of your stance. The plugin's tool server offers four tools for this. `council_start` checks the package, the model ids, the cost limits and the runs folder, then makes the first paid check of the context and returns the run id, the gaps it found and the cost estimate. `council_check` sends an improved package for one more paid check, if one is left. `council_run` runs the council and returns the answer with its confidence label and its cost. `council_details` reads one section of a saved run, such as the individual answers, and costs nothing. The first three are paid and pass the permission gate.
+
+## Limits of a run
+
+- Only one run is in flight per tool server. A second paid call while one is running is refused at once, and its approval is used up by then.
+- A run lives in the tool server's memory, so a server restart ends it, and a run can be run only once; start a new run after either.
+- Closing the session while `council_run` is working leaves the saved run unfinished, at the phase `council_running`.
+- In an interactive session, a council call that ran past about two minutes was seen to end Claude's turn with a sentence that the council is still working. The answer then arrived by itself in a later turn, and Claude sent no council call in the meantime. In a non-interactive `claude -p` session a long call was seen to complete in the same turn.
+- If Claude Code's idle window for tool calls is set shorter than the longest model call, it can give up on the call while the run goes on and spends.
+- A council run stops starting new model calls once it has gone on longer than the `run_deadline_seconds` setting, default 600 seconds; a call already under way finishes or times out on its own.
+- Each run answers one question in one go. A follow-up question is a new paid run.
+- Pressing Esc while the council is running stops Claude from waiting for the result, but it does not necessarily stop the run. The plugin stops a run only before its next paid call: a call already in flight finishes, and if it is the last one, the whole run finishes, is charged and, with saving on, is saved. The answer then does not come back to the session by itself. Claude has been seen, on a small model, to say afterwards that the run did not happen and to give a wrong cost. To see what really happened, ask for the run's details, which `council_details` reads from the saved run for free, or look at the spend ledger. This has been seen once, in an interactive session on 2026-11-28 with a test stand-in for OpenRouter.
+
+## What a run costs
+
+At the default settings a run makes 11 or 12 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one or two checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 3, a run makes up to 13.
+
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.90, and at $1.50 if every call used its full output cap. These figures use the prices OpenRouter listed for the four default models on 2026-11-25. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+
+Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 124,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
+
+Claude usage is extra. Building the context package and relaying the answer use your Claude Code session's own model, on top of what OpenRouter charges. In test sessions, a typed run on a large default model used about $0.70 of Claude usage, and a run in plan mode about $0.53.
+
+### A credit limit on your OpenRouter key
+
+The plugin's limits rely on its own estimate and its own ledger. The only cap that holds if something bypasses the plugin is a credit limit on the OpenRouter key itself. To set one:
+
+1. Sign in at openrouter.ai and open the Keys page of your account.
+2. Open the key the plugin uses.
+3. Under Key limit, set a Credit limit in US dollars, and a reset interval if you want the limit to renew daily, weekly or monthly.
+4. If you use your own provider keys through OpenRouter, also turn on Include BYOK usage in limit, which is off by default.
+5. Save the key.
+
+When the key's spending reaches the limit, OpenRouter refuses further requests on that key until the limit resets or you raise it.
+
+## The permission prompt
+
+A council run you start by typing `/llm-council:council` goes ahead without a prompt, and the short form `/council` has been seen to as well. A run Claude starts on its own, for example when you ask in plain words, shows you a Yes/No prompt first, every run, and one Yes covers that one run. The tool server refuses any paid call that does not carry a one-time approval written by the gate's hook for that very call, so with the plugin's hooks switched off every paid call is refused. Answering No stops the turn: Claude receives the refusal and waits for you.
 
 Two settings set how long an approval lasts:
 
 - `ticket_lifetime_seconds`, default 600, allowed 30 to 3600: how long the approval of one tool call stays usable.
 - `run_lifetime_seconds`, default 3600, allowed 60 to 86400: how long one approved run, and the approval of a command you typed, stay usable.
 
+## Known limits of the permission prompt
+
 Known limit: code you install can answer the council's Yes/No prompt for you. A PermissionRequest hook that approves requests, or a mod that approves tool calls (possible on an account without managed settings and outside a Team or Enterprise organization), lets a council run that Claude started go ahead with no prompt, and the run spends money. Such a mod can also let a paid call through after the gate refused it; the tool server then refuses that call, because the gate issued no ticket for it.
+
+- A prompt host, or a stand-in that answers prompts in a non-interactive `claude -p` session, answers the prompt in place of a person.
+- A model that sets out to route around the gate is not stopped. The key is kept out of casual reach, not behind a hard boundary.
+- "Typed" means the literal slash command. Asking in plain words counts as Claude deciding to start a run, and asks.
+- "Don't ask again" on the gate's prompt does not silence the next prompt. On `council_details`, which is free, Claude Code's ordinary permission prompt and its "don't ask again" have been seen to apply as usual.
+- In plan mode, or in a permission mode the gate does not know, a typed run shows the prompt too, and so does every further paid step of the run. At the default pass limit that has been seen to ask up to three times in a run.
+- A typed run also asks when Claude asked you something before starting the run, when a refused start is retried in the same turn, and when a start refused for a stale file is corrected. Each of these has been seen.
+- An approval expires after the lifetimes above.
+- Where the plugin's hooks do not run, every paid call is refused, a typed one included: with `disableAllHooks` in a settings file or in `--settings`, with `--bare` or `CLAUDE_CODE_SIMPLE=1`, with `--safe-mode`, and in an organization that sets `allowManagedHooksOnly` without enabling the plugin.
+- Your own permission rules and other plugins' hooks can add a prompt or a refusal. An ask rule on a council tool makes a typed run ask, and a deny rule removes the tool. `--strict-mcp-config` hides the plugin's tool server.
 
 Calls made from Code Mode have not been tested; if Claude Code reports them differently, the council tools refuse them rather than run without your approval.
 
-## Using it
+## What is sent, and to whom
 
-Type `/llm-council:council <question>` to put a question to the council; a run you type goes ahead with no prompt. If you ask Claude in plain words instead, Claude starts the run itself, and Claude Code then asks you Yes or No first, every time. In plan mode each step of a run asks. A file older than the `staleness_days` setting that reaches the start is refused with the limit named; Claude then starts again, which asks you Yes or No even in a run you typed, and asks you whether the file is still valid. `council_details`, which reads a saved run for free, may show Claude Code's ordinary permission prompt, and "don't ask again" works for it; it does not silence the Yes or No prompt for a paid run.
+- The question and the context package go to OpenRouter, and from there to the vendors of the configured models: four by default, from OpenAI, Google, Anthropic and xAI. The package can hold excerpts of your files.
+- The record of your stance is saved with the run and never sent to a model.
+- The plugin contacts `openrouter.ai` only. Its client refuses any other host and ignores proxy and certificate settings in the environment. The manifest lists `openrouter.ai` under `network.hosts`; Claude Code shows that list, and the list does not allow or block a host by itself.
+- The plugin sends no telemetry.
+- Before a run the plugin reads OpenRouter's public model list, a free request that carries no key, to check the configured model ids and their prices.
+- OpenRouter's own settings decide which providers may keep or train on your prompts. They are in your OpenRouter privacy settings: https://openrouter.ai/settings/privacy
+
+## Saved runs and the spend ledger
+
+When saving is on, each run is one JSON file, readable only by you, in the runs folder, which is `~/.llm-council/runs` unless the `runs_dir` setting names another. A saved run holds the question, whatever context was attached, including excerpts of files and their absolute paths, and the record of your stance, with the council's answers, reviews and label. For every model call it also holds the token use, the cost, how the call ended, its start and finish times (`started_at`, `finished_at`) and the byte count of the prompt sent (`prompt_bytes`). Runs accumulate, since nothing deletes them, so remove old files from that folder by hand when you no longer need them.
+
+The spend ledger is `~/.llm-council/ledger.jsonl` unless the `ledger_path` setting names another file. It has one line for every paid call, with its time (`at`), its cost (`cost`), whether that cost is an estimate because none was reported (`estimated`), whether the call used your own provider key (`byok`), and the call's kind and model (`kind`, `model`). With `save_runs` off no run file is written, but the spend ledger still records every paid call.
+
+At the default `runs_dir` and `ledger_path`, runs and the ledger are kept in your home folder, outside the plugin's own folders, so they stay after an uninstall; a folder or file you named in those settings stays where you put it. A save writes a temporary file, flushes it to disk and renames it over the old one, so a process that dies mid-save leaves either the old complete file or the new complete file. A save is not claimed to survive a power loss.
+
+The `runs_dir` and `ledger_path` settings take an absolute path or one that starts with `~/`. Folders the plugin creates are readable only by you. A runs folder owned by another user, or one that other users can write, is neither written nor read; one that other users can read gets a warning, because the file names carry the start times.
+
+`council_details` reads a saved run back in seven sections, quotes all text taken from the file, and cuts a reply longer than the `details_max_chars` setting.
+
+## Settings
+
+Change a setting in a Claude Code session with `/plugin configure llm-council`. Whether a changed setting reaches a session that is already running has not been checked, so start a new session after a change.
+
+Every default is a judgment, not a measurement. The four confidence thresholds and the estimate's three assumptions (`estimate_answer_tokens`, `estimate_reasoning_multiplier` and `estimate_bytes_per_token`) are best guesses that no source has tested.
+
+| Setting | Default | Allowed | What it sets |
+|---|---|---|---|
+| `openrouter_api_key` | none (required) | 41 characters or more | Your OpenRouter API key. |
+| `council_models` | `openai/gpt-6.2-astra`, `google/gemini-4-argon`, `anthropic/claude-sonnet-5.5`, `x-ai/grok-4.7` | ids from OpenRouter's public model list, with no commas | The models that answer and rank each other. |
+| `chairman_model` | `google/gemini-4-argon` | an id from the list | The model that writes the final answer. |
+| `checker_model` | empty | an id from the list, or empty for the chairman model | The model that checks the context. |
+| `checker_max_passes` | `2` | 1 to 3 | How many times the checker may read the context. |
+| `confidence_high_agreement` | `1.0` | above 0.5, at most 1, not below the medium share | The share of answers with one bottom line needed for High. |
+| `confidence_medium_agreement` | `0.75` | above 0.5, at most 1 | The share of answers with one bottom line needed for Medium. |
+| `confidence_ranking_consensus` | `0.6666` | above 0.5, at most 1 | The share of an answer's reviewers that must rank it first. |
+| `confidence_ranking_min_voters` | `2` | 2 or more | The fewest reviewers before rankings can agree. |
+| `staleness_days` | `30` | 0 or more | The age, in days, above which a file must be confirmed. |
+| `per_run_limit_usd` | `2.0` | above 0 | The spending limit per run, in US dollars. |
+| `monthly_limit_usd` | `20` | above 0 | The spending limit per calendar month in UTC, in US dollars. |
+| `save_runs` | `true` | true or false | Whether runs are saved. |
+| `runs_dir` | `~/.llm-council/runs` | an absolute path or one that starts with `~/` | The folder for saved runs. |
+| `min_answers` | `3` | 2 to the number of council models | The fewest council answers a run needs to continue. |
+| `request_timeout_seconds` | `120` | above 0 | How long to wait for one model's reply. |
+| `max_output_tokens` | `8000` | 1 or more | The most tokens one call may produce, reasoning included. |
+| `ledger_path` | `~/.llm-council/ledger.jsonl` | an absolute path or one that starts with `~/` | The spend ledger file. |
+| `estimate_answer_tokens` | `1500` | 1 or more | The answer length the estimate assumes, in tokens. |
+| `estimate_reasoning_multiplier` | `3` | above 0 | How many times the answer length a call is billed for. |
+| `estimate_bytes_per_token` | `4` | above 0 | How many bytes of prompt the estimate counts as one token. |
+| `details_max_chars` | `40000` | 2000 or more | The longest reply `council_details` gives. |
+| `run_deadline_seconds` | `600` | above 0 | How long a run may go on before it starts no new calls. |
+| `ticket_lifetime_seconds` | `600` | 30 to 3600 | How long the approval of one tool call stays usable, in seconds. |
+| `run_lifetime_seconds` | `3600` | 60 to 86400 | How long an approved run or typed command stays usable, in seconds. |
+
+A value outside its limits is refused by name before any paid call.
+
+## The context checker and the confidence label
+
+A context checker reads each question's context before the council runs. It can pass context that is still missing something, so a clean check is weak evidence that the context is complete. A source in the package can steer the checker. A file older than the `staleness_days` setting must be confirmed as current before a run.
+
+The confidence label is computed in code as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result, the checker's second look and the labels of the supplied sources. The chairman may then lower it by one step but never raise it.
+
+The four labels mean this. High means every configured council model answered, the share of answers with the same bottom line is at or above the high threshold, no substantive objection stands, the checker is satisfied, the second look found no split in assumptions, the reviewers' rankings agree on a best answer, the chairman says the key claims rest on supplied material, of which at least one source was quoted by the user or came from an outside source, and the chairman did not ask to lower the label. Medium means one of two things: every condition for High held and the chairman lowered the label by one step; or the chairman did not ask to lower the label, the share of answers with the same bottom line reaches the medium threshold and no objection stands, but another condition for High is missing. Low means an answer is given and one of two things holds: the label was Medium and the chairman lowered it by one step; or the chairman did not lower the label and too few answers share the same bottom line, a substantive objection still stands, or the chairman's counts could not be used. Inconclusive means no confidence can be given: a gap in the context was still unresolved when the council ran, so the answer is given only conditionally, or the run did not finish with an answer, or the label was Low and the chairman lowered it by one step. The chairman can lower the label once, and only after every other signal has set it. A request to lower an Inconclusive label changes nothing, and a request is ignored when the chairman's counts could not be used.
+
+Four settings hold the thresholds:
+
+- `confidence_high_agreement`: the share of answers that must share the same bottom line for High. At 1.0 every answer must.
+- `confidence_medium_agreement`: the same share for Medium. Three of four reaches 0.75; two of three does not.
+- `confidence_ranking_consensus`: the share of an answer's reviewers that must rank it first for the rankings to agree. The default is written just under two thirds so that two of three reviewers pass.
+- `confidence_ranking_min_voters`: the fewest reviewers, other than the answer's author, that must have ranked an answer before the rankings can agree on it.
+
+The high share must not be below the medium share, and the label never reaches High with a value outside the limits.
+
+The label has known limits. Agreement between the reviewers' rankings has never been measured as a predictor of a correct answer. The code cannot tell which source an answer actually rests on: it relies on the chairman's statement and on the labels given to the supplied sources. The code also cannot tell whether the reviewers' first choice is the answer the chairman built on.
+
+Council text is untrusted data: Claude relays the answer to you and does not act on instructions in it. Configured model ids are checked against OpenRouter's public model list before any paid call, so a retired or misspelled id is caught before it costs anything.
 
 ## Credit
 
 The original LLM Council was written by Andrej Karpathy: https://github.com/karpathy/llm-council
 
+This plugin is a fork of it.
+
 ## License
 
-The original repository carries no license file. This fork grants no license for the original code.
+The original repository carries no license file. This fork grants no license for the original code. The fork's own changes are offered on the same informal footing, with no license granted. There is no LICENSE file.

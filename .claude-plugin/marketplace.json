@@ -1,0 +1,13 @@
+{
+  "name": "rux-eth",
+  "description": "Ask a council of language models through OpenRouter and get a short answer with a confidence level.",
+  "owner": {
+    "name": "rux-eth"
+  },
+  "plugins": [
+    {
+      "name": "llm-council",
+      "source": "./"
+    }
+  ]
+}

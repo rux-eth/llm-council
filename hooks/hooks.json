@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py pre-tool-use",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" pre-tool-use",
             "timeout": 20,
             "onFailure": "block"
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py prompt-expansion",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" prompt-expansion",
             "timeout": 20
           }
         ]

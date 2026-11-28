@@ -569,7 +569,7 @@ class TestHooksJson(unittest.TestCase):
         handler, = pre["hooks"]
         self.assertEqual(handler, {
             "type": "command",
-            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py pre-tool-use",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" pre-tool-use",
             "timeout": 20,
             "onFailure": "block",
         })
@@ -578,7 +578,7 @@ class TestHooksJson(unittest.TestCase):
         handler, = expansion["hooks"]
         self.assertEqual(handler, {
             "type": "command",
-            "command": "python3 -I ${CLAUDE_PLUGIN_ROOT}/hooks/gate.py prompt-expansion",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" prompt-expansion",
             "timeout": 20,
         })
 
