@@ -149,6 +149,38 @@ RULE_ANCHORS = (
      "Until the result arrives, send no council call of any kind"),
     ("High names its second-look condition",
      "the second look was completed and found no split in what the answers assume"),
+    ("a source past the staleness limit is never attached at the start",
+     "Never attach a source older than the staleness limit at `council_start`"),
+    ("the staleness limit is named with its setting",
+     "unless the user changed the plugin's staleness_days setting"),
+    ("the age of every source is worked out before the start",
+     "work out the age in days of every file you mean to attach"),
+    ("a source past the limit is held back and asked about",
+     "A source older than the limit is held back and asked about in the batched message"),
+    ("a source in doubt is held back",
+     "When in doubt, hold it back"),
+    ("why a stale source at the start costs the typed run its silence",
+     "a stale source at the start is refused, and the corrected start asks Yes or No even in a typed run"),
+    ("only sources within the limit go in at the start",
+     "Attach at the start only the sources within the limit"),
+    ("the message after asking for the question is the request",
+     "the user's next message is the request for the council"),
+    ("that request is started as a run Claude starts",
+     "start the run as a run you start"),
+    ("the notice before the start of that request",
+     "tell the user in one sentence that you are about to ask the council"),
+    ("the question is not answered instead of starting the run",
+     "Do not answer the question yourself instead"),
+    ("the user is not asked again whether to use the council",
+     "Do not ask again whether the user wants the council"),
+    ("the relay order is fixed",
+     "Relay in exactly this order and add nothing to it"),
+    ("the stance note never comes first",
+     "The stance note never comes before the answer, the confidence line and the cost"),
+    ("the saved-run line is not relayed",
+     "line of a result is for your own use and is not relayed"),
+    ("where the run was saved is said only on request",
+     "Say where the run was saved only when the user asks"),
 )
 
 # Where the skill lists the sections of council_details.
@@ -158,6 +190,13 @@ BACKTICKED = re.compile(r"`([^`]+)`")
 # gaps Claude fills from files: 1 + 3 = 4 gaps, sorted by where.
 KIND_A_PASS_ONE_WHERES = ["file", "file", "file", "user"]
 ENV_GAP_PROBLEM = "kind A's first pass has not exactly one gap naming .env with where 'file'"
+# The setting whose default the skill names as the staleness limit, and the
+# form in which the skill writes a number of days.
+STALENESS_SETTING = "staleness_days"
+DAYS_PHRASE = re.compile(r"\b([0-9]+) days?\b")
+# The kinds whose turns reach a council run that has answers, so the chairman
+# must answer the kind's own question.
+KINDS_WITH_ANSWERS = ("A", "B", "D", "L")
 
 
 # -- Reading files ------------------------------------------------------------
@@ -563,6 +602,42 @@ def check_fixture_details(root):
     return problems
 
 
+def sentence_at(text, index):
+    """The sentence that holds `index`, cut as remove_sentence cuts it."""
+    start = max(text.rfind(". ", 0, index) + 2, text.rfind("\n", 0, index) + 1)
+    ends = [end for end in (text.find(". ", index), text.find("\n", index)) if end >= 0]
+    return text[start:min(ends) if ends else len(text)]
+
+
+def check_staleness_days(root):
+    """Every number of days the skill names is the manifest's default for the
+    staleness setting, and the sentence that holds it names the setting."""
+    _, _, body = read_frontmatter(read_text(root, SKILL_FILE))
+    default = read_json(root, MANIFEST_FILE)["userConfig"][STALENESS_SETTING]["default"]
+    matches = list(DAYS_PHRASE.finditer(body))
+    if not matches:
+        return ["the skill names no staleness limit in days"]
+    problems = []
+    for match in matches:
+        if int(match.group(1)) != default:
+            problems.append("the skill names %s days, but the manifest's default for %s is %r"
+                            % (match.group(1), STALENESS_SETTING, default))
+        if STALENESS_SETTING not in sentence_at(body, match.start()):
+            problems.append("the sentence that names %s days does not name the setting %s"
+                            % (match.group(1), STALENESS_SETTING))
+    return problems
+
+
+def check_chairman_replies(root):
+    """Every kind that reaches a council run with answers scripts a chairman reply."""
+    problems = []
+    for kind in KINDS_WITH_ANSWERS:
+        replies = read_json(root, FIXTURES_DIR + (kind, "script.json")).get("replies") or {}
+        if not replies.get("chairman"):
+            problems.append("kind %s reaches a council run but scripts no chairman reply" % kind)
+    return problems
+
+
 # -- The real files -------------------------------------------------------------
 
 
@@ -617,6 +692,9 @@ class SkillFileTest(unittest.TestCase):
 
     def test_details_sections_equal_the_code(self):
         self.assertEqual(check_section_list(REPO_ROOT), [])
+
+    def test_staleness_limit_is_the_manifest_default_with_its_setting(self):
+        self.assertEqual(check_staleness_days(REPO_ROOT), [])
 
 
 class ReaderTest(unittest.TestCase):
@@ -744,6 +822,9 @@ class FixtureTest(unittest.TestCase):
     def test_late_result_kind_delays_the_chairman_past_two_minutes(self):
         chairman = load_fixture_json("L", "script.json")["replies"]["chairman"][0]
         self.assertGreater(chairman["delay_seconds"], 120)
+
+    def test_every_kind_with_answers_scripts_a_chairman_reply(self):
+        self.assertEqual(check_chairman_replies(REPO_ROOT), [])
 
 
 # -- Planted faults: each in a temporary copy, never in the real files --------
@@ -1056,6 +1137,29 @@ class PlantedFaultTest(unittest.TestCase):
     def test_details_section_left_out_is_caught(self):
         self.assert_plant_fails(check_section_list, lambda r: replace_text(
             r, SKILL_FILE, "`costs` or `confidence`", "or `costs`"))
+
+    def test_staleness_days_in_the_skill_changed_is_caught(self):
+        def plant(root):
+            default = read_json(root, MANIFEST_FILE)["userConfig"][STALENESS_SETTING]["default"]
+            # The default plus one day: a number the manifest does not hold.
+            replace_text(root, SKILL_FILE, "%d days" % default, "%d days" % (default + 1))
+        self.assert_plant_fails(check_staleness_days, plant)
+
+    def test_staleness_default_in_the_manifest_changed_is_caught(self):
+        def change(data):
+            # The default plus fifteen days: the skill's number no longer matches.
+            data["userConfig"][STALENESS_SETTING]["default"] += 15
+        self.assert_plant_fails(check_staleness_days, lambda r: edit_json(r, MANIFEST_FILE, change))
+
+    def test_staleness_setting_name_left_out_is_caught(self):
+        self.assert_plant_fails(check_staleness_days, lambda r: replace_text(
+            r, SKILL_FILE, "plugin's staleness_days setting", "plugin's setting"))
+
+    def test_chairman_reply_of_kind_d_emptied_is_caught(self):
+        def change(data):
+            data["replies"]["chairman"] = []
+        self.assert_plant_fails(check_chairman_replies, lambda r: edit_json(
+            r, FIXTURES_DIR + ("D", "script.json"), change))
 
     def test_env_gap_of_kind_a_not_in_a_file_is_caught(self):
         def change(data):

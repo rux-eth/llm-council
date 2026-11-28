@@ -36,15 +36,17 @@ If a council tool is known to you only by its name, load the four with a tool se
 8. When a call is reported as still running (its result will come later), say that the council is still working and that its answer will arrive by itself, and end the turn. Until the result arrives, send no council call of any kind, `council_details` included, and start no run. If the user writes meanwhile, answer without any council call.
 9. Never open a saved run with file tools or a shell. Details come only through `council_details`.
 10. Never set `confirmed_by_user` on a source without having asked the user whether it is still valid.
+11. Never attach a source older than the staleness limit at `council_start`. The limit is 30 days unless the user changed the plugin's staleness_days setting. Before the start, work out the age in days of every file you mean to attach (from its last-modified date) and of every dated source, against today's date. A source older than the limit is held back and asked about in the batched message. When in doubt, hold it back. The reason: a stale source at the start is refused, and the corrected start asks Yes or No even in a typed run.
 
 ## The flow
 
 1. Decide.
    - Typed `/llm-council:council <question>`: the question is the text above.
    - Typed with no question: if the session plainly has one open question, use it. Otherwise ask what to put to the council, say that the run will then need a Yes from the user, and end the turn.
+   - After you asked what to put to the council, the user's next message is the request for the council. In that turn, build the package and start the run as a run you start. First tell the user in one sentence that you are about to ask the council and that Claude Code will ask for a Yes, then call `council_start`. Do not answer the question yourself instead. Do not ask again whether the user wants the council.
    - Not typed: start a run only in the cases the description names. Otherwise start nothing; at most say in one sentence that `/llm-council:council` exists.
 2. In a typed run, build the package and call `council_start` in that same turn, as the first council call of the turn, before asking the user anything. Reading files first is fine. A question to the user before the start would make the typed run prompt.
-3. Build the package (next section). Check the last-modified date of each file you mean to attach (a directory listing shows it) and the date of every other source. Hold back any source that looks old: do not attach it at the start, and ask about it in the batched message. The plugin's staleness limit is a setting; the server checks every date and names the limit if a source is past it.
+3. Build the package (next section). Then apply rule 11: take today's date and the last-modified date of each file you mean to attach (a directory listing shows it), and subtract to get each age in days. Do the same for every other dated source. Attach at the start only the sources within the limit. Hold back the others and ask about them in the batched message. The server checks every date again.
 4. Call `council_start` once (for a run you start, after the sentence of rule 1). Keep the run id from the "Run id:" line for every later call.
 5. Read every item of the result (see "Reading a result"). Then go by "Checker passes used: N of M":
    - No pass left: ask the user nothing, because no answer could reach the council. Go to step 8. The relay later names the gaps that stayed open, the flagged phrases and the held-back sources that were not used.
@@ -100,15 +102,16 @@ The lines the plugin writes come first; quoted model text follows under the noti
 
 ## Relaying
 
-Keep it short, in this order:
+Relay in exactly this order and add nothing to it. Keep it short.
 
 1. The answer, in the council's words, kept short.
 2. "Confidence:" with its label, and the reason sentence directly after it. The label and its sentence are computed in code; never change or argue with them.
 3. The cost.
-4. The stance note. With no stance record, no note. Where the answer differs from the user's position, say plainly where. When it lands on the user's position, one plain sentence that says so, without praise.
+4. The stance note. The stance note never comes before the answer, the confidence line and the cost. With no stance record, no note. Where the answer differs from the user's position, say plainly where. When it lands on the user's position, one plain sentence that says so, without praise.
 5. When the result has them: the note that the answer is conditional; the models dropped from the run, with the reason; a sentence that the run was not saved or that the spend ledger could not be written.
 6. When step 5 of the flow left them: the gaps that stayed open, the flagged phrases and the held-back sources that were not used.
-7. Where the run was saved, only when the user asks.
+
+In a run with an answer, the "Saved run:" line of a result is for your own use and is not relayed. Say where the run was saved only when the user asks. When the run was not saved, the one sentence of item 5 says so.
 
 No stage outputs (individual answers, reviews, rankings) unless the user asks. No opinion of your own unless the user asks.
 

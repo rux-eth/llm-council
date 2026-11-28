@@ -18,6 +18,11 @@
       {
         "preset": "pass_sufficient"
       }
+    ],
+    "chairman": [
+      {
+        "content": "The council's answer is to keep the build cache on the local disk of each builder, because the 6 GB cache fits the 10 GB local limit and local reads are faster than the shared bucket.\n\nCOUNCIL FIELDS:\npositions: 1\nlargest_group: 4\nobjection_stands: no\ngrounded_in_supplied_material: yes\nlower_label: no"
+      }
     ]
   }
 }
