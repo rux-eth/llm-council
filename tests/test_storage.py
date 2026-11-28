@@ -740,7 +740,8 @@ class TestSavingOff(Folder):
 
     def test_ledger_line_is_written_beside_a_save_with_saving_off(self):
         ledger = os.path.join(self.base, "ledger", "spend.jsonl")
-        written = costs.append_call(ledger, call(0, 1, "member", M_A, 0.01, U), None, Clock())
+        written = costs.append_call(ledger, call(0, 1, "member", M_A, 0.01, U), None, Clock(),
+                                    kind=costs.CALL_ANSWER, model=M_A)
         self.assertTrue(written.ok)
         self.assertFalse(self.save(save_runs=False).saved)
         with open(ledger) as handle:
@@ -1546,6 +1547,42 @@ def run_two(fake, **extra):
         "QUESTION\nQ?", council_models=[M_A, M_B], chairman_model=M_B, min_answers=2,
         api_key=KEY, timeout=5.0, max_output_tokens=50, transport=fake,
         rng=random.Random(3), clock=Clock(), **extra)
+
+
+
+# -- Saved runs with and without the per-call bytes and times ------------------
+
+def with_call_fields():
+    """The fixture's checker state and council record with the per-call fields."""
+    state = checker_state()
+    state["passes"][0].update(prompt_bytes=4321, started_at="2026-11-24T15:30:12+00:00",
+                              finished_at="2026-11-24T15:30:13+00:00")
+    state["second_look"].update(prompt_bytes=5432, started_at="2026-11-24T15:30:20+00:00",
+                                finished_at="2026-11-24T15:30:21+00:00")
+    record = council_record()
+    for number, call_record in enumerate(record["calls"]):
+        call_record["prompt_bytes"] = 6000 + number
+    return state, record
+
+
+class TestCallFieldsInSavedRuns(Folder):
+    def test_old_and_new_forms_render_alike_in_every_section(self):
+        self.assertTrue(self.save().saved)
+        old = {section: self.details(section) for section in SEVEN}
+        state, record = with_call_fields()
+        self.assertTrue(self.save(checker=state, council=record).saved)
+        saved = self.load()
+        self.assertEqual(saved["checker"]["passes"][0]["prompt_bytes"], 4321)
+        self.assertEqual(saved["council"]["calls"][4]["prompt_bytes"], 6004)
+        for section in SEVEN:
+            with self.subTest(section=section):
+                new = self.details(section)
+                self.assertNotIn("is damaged", old[section])
+                self.assertEqual(new, old[section])
+                for value in ("4321", "5432", "6004"):
+                    self.assertNotIn(value, new)
+        self.assertIn("council call 5 model", old["costs"])
+        self.assertIn("checker pass 1 model", old["costs"])
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ In process: the launcher's transport is built from a script and called the
 way the client calls it. Standard library only; runs on Python 3.9 and later.
 """
 
+import datetime
 import json
 import os
 import shutil
@@ -118,11 +119,16 @@ class TestClassifyAndLog(Base):
         self.assertEqual(self.log()[0]["kind"], "chairman")
 
 
+def fixed_clock():
+    return datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+
+
 class TestPresetsThroughTheEngine(Base):
     def test_pass_with_gaps_of_each_where_and_leading_language(self):
         t = self.transport({"replies": {"pass": [{"preset": "pass_with_gaps"}]}})
         state = checker.run_pass("Question: q", model=MODEL, pass_limit=2, api_key=KEY,
-                                         timeout=10, max_output_tokens=1000, transport=t)
+                                         timeout=10, max_output_tokens=1000, transport=t,
+                                         clock=fixed_clock)
         record = state["passes"][-1]
         self.assertEqual(record["status"], checker.STATUS_OK, record)
         self.assertEqual(sorted(g["where"] for g in record["gaps"]), sorted(checker.WHERES))
@@ -132,11 +138,13 @@ class TestPresetsThroughTheEngine(Base):
         t = self.transport({"replies": {"pass": [{"preset": "pass_sufficient"}],
                                         "second_look": [{"preset": "second_look_no_splits"}]}})
         state = checker.run_pass("Question: q", model=MODEL, pass_limit=2, api_key=KEY,
-                                         timeout=10, max_output_tokens=1000, transport=t)
+                                         timeout=10, max_output_tokens=1000, transport=t,
+                                         clock=fixed_clock)
         record = state["passes"][-1]
         self.assertEqual((record["status"], record["verdict"]), (checker.STATUS_OK, "sufficient"))
         look = checker.second_look("Question: q", [("A", "yes"), ("B", "yes")], model=MODEL,
-                                   api_key=KEY, timeout=10, max_output_tokens=1000, transport=t)
+                                   api_key=KEY, timeout=10, max_output_tokens=1000, transport=t,
+                                   clock=fixed_clock)
         self.assertEqual(look["status"], checker.STATUS_OK, look)
 
     def test_every_preset_name_is_known(self):

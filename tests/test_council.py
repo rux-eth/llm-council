@@ -1408,5 +1408,64 @@ def tearDownModule():
     netguard.check_no_attempts()
 
 
+
+# -- Prompt bytes in call records -------------------------------------------
+
+# "Système" is 7 characters; the e with a grave accent is 2 bytes in UTF-8: 8 bytes.
+# "naïve café": "naïve" 5 characters, 6 bytes; the space 1; "café" 4
+# characters, 5 bytes: 10 characters, 12 bytes.
+# Both messages: 8 + 12 = 20 bytes (17 characters; the user message alone is 12).
+SYSTEM_TEXT = "Système"
+USER_TEXT = "naïve café"
+TWO_MESSAGES = [{"role": "system", "content": SYSTEM_TEXT}, {"role": "user", "content": USER_TEXT}]
+
+
+class PromptBytesTests(unittest.TestCase):
+    def caller(self, fake):
+        return council.Caller(api_key=KEY, timeout=TIMEOUT, max_output_tokens=CAP,
+                              transport=fake, clock=StubClock())
+
+    def test_count_is_the_utf8_bytes_of_every_message(self):
+        self.assertEqual(council.message_bytes(TWO_MESSAGES), 20)
+
+    def test_unpaired_surrogate_counts_as_three_bytes(self):
+        # "a" is 1 byte; an unpaired surrogate written out in UTF-8 form is 3: 1 + 3 = 4.
+        self.assertEqual(council.message_bytes([{"role": "user", "content": "a\ud800"}]), 4)
+
+    def test_message_without_text_is_refused(self):
+        with self.assertRaises(TypeError):
+            council.message_bytes([{"role": "user", "content": None}])
+
+    def test_record_holds_the_bytes_the_transport_received(self):
+        fake = fake_or.FakeOpenRouter().script_chat(M1, ok("fine"))
+        ((record, _),) = self.caller(fake).batch(1, "member", [council.ChatCall(M1, TWO_MESSAGES)])
+        (request,) = fake.requests_of("chat")
+        self.assertEqual(request.json["messages"], TWO_MESSAGES)
+        self.assertTrue(record["ok"])
+        self.assertEqual(record["prompt_bytes"], 20)
+
+    def test_failed_call_keeps_the_count_of_what_was_sent(self):
+        fake = fake_or.FakeOpenRouter().script_chat(M1, fail(400))
+        ((record, _),) = self.caller(fake).batch(1, "member", [council.ChatCall(M1, TWO_MESSAGES)])
+        self.assertFalse(record["ok"])
+        self.assertEqual(record["prompt_bytes"], 20)
+
+    def test_every_call_of_a_run_counts_the_prompt_it_sent(self):
+        fake = clean_fake()
+        record = run(fake, CLEAN_PERMS, rendering=RENDERING + "\n- Café naïve.")
+        stages = staged_prompts(fake, [4, 4, 1])
+        self.assertEqual(len(record["calls"]), 9)
+        for call in record["calls"]:
+            prompt = stages[call["stage"] - 1][call["model"]]
+            # Counted here from the one user message the fake transport received.
+            self.assertEqual(call["prompt_bytes"], len(prompt.encode("utf-8")))
+            # The rendering's two accented letters make bytes exceed characters.
+            self.assertGreater(call["prompt_bytes"], len(prompt))
+
+    def test_batch_start_is_still_shared_by_every_call_of_the_batch(self):
+        record = run(clean_fake(), CLEAN_PERMS)
+        self.assertEqual({c["started_at"] for c in record["calls"][:4]}, {stamp(1)})
+
+
 if __name__ == "__main__":
     unittest.main()

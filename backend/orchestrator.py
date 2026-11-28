@@ -582,7 +582,7 @@ class Orchestrator(object):
                 [(answer["label"], answer["text"]) for answer in answers],
                 model=cfg.checker_model, api_key=cfg.openrouter_api_key,
                 timeout=cfg.request_timeout_seconds, max_output_tokens=cfg.max_output_tokens,
-                transport=call.watch)
+                transport=call.watch, clock=self.clock)
             live.checker_state = checker.attach_second_look(live.checker_state, result)
         except Exception as exc:
             call.add(STEP_FAULT_MESSAGE.format(step=STEP_SECOND_LOOK,
@@ -655,12 +655,12 @@ class Orchestrator(object):
             pkg.rendering, state=state, dont_know=dont_know, model=cfg.checker_model,
             pass_limit=pass_limit, api_key=cfg.openrouter_api_key,
             timeout=cfg.request_timeout_seconds, max_output_tokens=cfg.max_output_tokens,
-            transport=call.watch)
+            transport=call.watch, clock=self.clock)
 
     def _ledger(self, cfg, call, record, estimate, kind, model):
         try:
             write = costs.append_call(cfg.ledger_path, record, estimate.cost_for(kind, model),
-                                      self.clock)
+                                      self.clock, kind=kind, model=model)
         except Exception as exc:
             call.add(LEDGER_FAULT_MESSAGE.format(error_type=type(exc).__name__))
             return

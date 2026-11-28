@@ -1575,5 +1575,88 @@ class TestNamedSentences(Base):
         self.assertEqual(h.chats(), 0)
 
 
+
+# -- Kind and model per ledger line; bytes and times per saved call -------------
+
+CHAIR_ONLY = "lab-x/chair-only"
+CHECK_ONLY = "lab-y/check-only"
+RESPONDER_KIND = {"answer": costs.CALL_ANSWER, "review": costs.CALL_REVIEW,
+                  "chairman": costs.CALL_CHAIRMAN, "pass": costs.CALL_CHECKER_PASS,
+                  "second_look": costs.CALL_SECOND_LOOK}
+
+
+def sent_bytes(request):
+    """The UTF-8 bytes of every message text the fake transport received."""
+    return sum(len(m["content"].encode("utf-8")) for m in request.json["messages"])
+
+
+class TestLedgerKindAndSavedCallFields(Base):
+    def apart(self):
+        """A harness whose chairman and checker models are not council members."""
+        listing = model_list() + [{"id": m, "pricing": {"prompt": "0", "completion": "0.000001"}}
+                                  for m in (CHAIR_ONLY, CHECK_ONLY)]
+        h = self.harness(listing=listing, chairman_model=CHAIR_ONLY, checker_model=CHECK_ONLY)
+        for model in (CHAIR_ONLY, CHECK_ONLY):
+            h.fake.script_chat(model, *([h.responder] * 20))
+        return h
+
+    def test_each_kind_writes_its_kind_and_the_model_it_was_sent_to(self):
+        h = self.apart()
+        run_id, outcome = self.full_run(h, checks=1)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        expected = collections.Counter({("checker_pass", CHECK_ONLY): 2,
+                                        ("second_look", CHECK_ONLY): 1,
+                                        ("chairman", CHAIR_ONLY): 1})
+        for model in MEMBERS:
+            expected[("answer", model)] += 1
+            expected[("review", model)] += 1
+        lines = h.ledger_lines()
+        self.assertEqual(collections.Counter((l["kind"], l["model"]) for l in lines), expected)
+        # The requests the fake received, by the kind of prompt and the model.
+        received = collections.Counter((RESPONDER_KIND[k], m) for k, m in h.responder.log)
+        self.assertEqual(received, expected)
+        self.assertEqual([(l["kind"], l["model"]) for l in lines[:2]],
+                         [("checker_pass", CHECK_ONLY)] * 2)
+        with open(h.cfg.ledger_path, encoding="utf-8") as handle:
+            for raw in handle:
+                pairs = json.loads(raw, object_pairs_hook=list)
+                self.assertEqual([key for key, _ in pairs],
+                                 ["at", "cost", "estimated", "byok", "kind", "model"])
+
+    def test_saved_run_holds_the_bytes_and_times_of_every_call(self):
+        h = self.apart()
+        run_id, outcome = self.full_run(h, checks=1)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        saved = h.saved(run_id)
+        sent = collections.defaultdict(set)
+        for request in h.fake.requests_of("chat"):
+            sent[Responder.classify(request.json)].add(sent_bytes(request))
+        passes = saved["checker"]["passes"]
+        look = saved["checker"]["second_look"]
+        calls = saved["council"]["calls"]
+        self.assertEqual((len(passes), len(calls)), (2, 9))
+        # Both passes sent the same package, so one byte count for the two.
+        self.assertEqual({p["prompt_bytes"] for p in passes}, sent["pass"])
+        self.assertEqual({look["prompt_bytes"]}, sent["second_look"])
+        for kind in ("answer", "review", "chairman"):
+            self.assertEqual({c["prompt_bytes"] for c in calls
+                              if RESPONDER_KIND[kind] == orchestrator.CALL_KIND_BY_STAGE_ROLE[
+                                  (c["stage"], c["role"])]}, sent[kind])
+        # The harness clock stands at 2026-11-25 12:00:00 UTC throughout the run.
+        for record in passes + [look] + calls:
+            self.assertEqual((record["started_at"], record["finished_at"]),
+                             ("2026-11-25T12:00:00+00:00", "2026-11-25T12:00:00+00:00"))
+
+    def test_checker_calls_read_the_orchestrator_clock(self):
+        h = self.harness()
+        with mock.patch.object(checker, "run_pass", side_effect=checker.run_pass) as passes, \
+                mock.patch.object(checker, "second_look", side_effect=checker.second_look) as looks:
+            run_id, outcome = self.full_run(h, checks=1)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        self.assertEqual((passes.call_count, looks.call_count), (2, 1))
+        for call in passes.call_args_list + looks.call_args_list:
+            self.assertIs(call.kwargs["clock"], h.clock)
+
+
 if __name__ == "__main__":
     unittest.main()

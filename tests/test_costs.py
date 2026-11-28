@@ -57,6 +57,9 @@ def clock_at(*parts, tz=UTC):
 
 
 NOW = clock_at(2026, 11, 25, 12, 0, 0)
+# The configured id a ledger line names; the record's own "model" field is
+# not what the ledger writes.
+LEDGER_MODEL = "lab-e/five"
 
 
 def estimate(**overrides):
@@ -99,8 +102,10 @@ class LedgerCase(unittest.TestCase):
         with open(self.ledger, "wb") as handle:
             handle.write(text if isinstance(text, bytes) else text.encode("utf-8"))
 
-    def append(self, cost, clock=NOW, estimated_cost=None, byok=None):
-        result = costs.append_call(self.ledger, record(cost, byok), estimated_cost, clock)
+    def append(self, cost, clock=NOW, estimated_cost=None, byok=None,
+               kind=costs.CALL_ANSWER, model=LEDGER_MODEL):
+        result = costs.append_call(self.ledger, record(cost, byok), estimated_cost, clock,
+                                   kind=kind, model=model)
         self.assertTrue(result.ok, result.message)
         return result
 
@@ -583,7 +588,7 @@ class TestLedgerWrites(LedgerCase):
         lines = self.lines()
         self.assertEqual(len(lines), 3)
         for line in lines:
-            self.assertEqual(set(line), {"at", "cost", "estimated", "byok"})
+            self.assertEqual(set(line), {"at", "cost", "estimated", "byok", "kind", "model"})
             self.assertEqual(line["at"], "2026-11-25T12:00:00Z")
         self.assertEqual([line["cost"] for line in lines], [0.0125, 0.0135, 0.002])
         self.assertEqual([line["estimated"] for line in lines], [False, True, False])
@@ -596,14 +601,16 @@ class TestLedgerWrites(LedgerCase):
     def test_unusable_reported_cost_is_recorded_at_the_estimate(self):
         for bad in (-1, float("nan"), "0.5", True):
             with self.subTest(cost=bad):
-                result = costs.append_call(self.ledger, record(bad), Decimal("0.04"), NOW)
+                result = costs.append_call(self.ledger, record(bad), Decimal("0.04"), NOW,
+                                           kind=costs.CALL_ANSWER, model=LEDGER_MODEL)
                 self.assertTrue(result.ok)
                 self.assertTrue(result.estimated)
                 self.assertEqual(self.lines()[-1]["cost"], 0.04)
 
     def test_unknown_cost_needs_an_estimate(self):
         with self.assertRaises(ValueError):
-            costs.append_call(self.ledger, record(None), None, NOW)
+            costs.append_call(self.ledger, record(None), None, NOW,
+                              kind=costs.CALL_ANSWER, model=LEDGER_MODEL)
 
     def test_file_and_folder_are_owner_only(self):
         self.append(0.01)
@@ -616,7 +623,8 @@ class TestLedgerWrites(LedgerCase):
 
     def test_failed_write_is_reported_not_raised(self):
         os.makedirs(self.ledger)
-        result = costs.append_call(self.ledger, record(0.01), None, NOW)
+        result = costs.append_call(self.ledger, record(0.01), None, NOW,
+                                   kind=costs.CALL_ANSWER, model=LEDGER_MODEL)
         self.assertFalse(result.ok)
         self.assertIn(self.ledger, result.message)
         self.assertIn("0.01", result.message)
@@ -628,7 +636,8 @@ class TestLedgerWrites(LedgerCase):
         })
         self.assertIs(loaded.save_runs, False)
         self.assertEqual(loaded.ledger_path, self.ledger)
-        self.assertTrue(costs.append_call(loaded.ledger_path, record(0.01), None, NOW).ok)
+        self.assertTrue(costs.append_call(loaded.ledger_path, record(0.01), None, NOW,
+                                          kind=costs.CALL_ANSWER, model=LEDGER_MODEL).ok)
         self.assertEqual(len(self.lines()), 1)
         self.assertFalse(os.path.exists(loaded.runs_dir))
 
@@ -640,7 +649,8 @@ class TestLedgerWrites(LedgerCase):
             "moment = datetime.datetime(2026, 11, 25, tzinfo=datetime.timezone.utc)\n"
             "for _ in range(int(sys.argv[3])):\n"
             "    result = costs.append_call(sys.argv[2], {'cost': 0.001, 'usage': None},\n"
-            "                               None, lambda: moment)\n"
+            "                               None, lambda: moment,\n"
+            "                               kind=costs.CALL_ANSWER, model='lab-e/five')\n"
             "    assert result.ok, result.message\n"
         )
         workers = [subprocess.Popen([sys.executable, "-I", "-c", script, REPO_ROOT,
@@ -665,7 +675,8 @@ class TestLedgerWrites(LedgerCase):
         def on_result(index, result):
             kind_model = (costs.CALL_ANSWER, result.model)
             written.append(costs.append_call(self.ledger, result.as_dict(),
-                                             est.cost_for(*kind_model), NOW))
+                                             est.cost_for(*kind_model), NOW,
+                                             kind=kind_model[0], model=kind_model[1]))
 
         results = openrouter.chat_completions_batch(
             [openrouter.ChatCall(m, [{"role": "user", "content": "q"}])
@@ -759,6 +770,126 @@ class TestModuleShape(unittest.TestCase):
         for node in ast.walk(self.tree()):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 self.assertNotIn("—", node.value)
+
+
+
+# -- Kind and model in each ledger line ----------------------------------------
+
+LINE_KEYS = ["at", "cost", "estimated", "byok", "kind", "model"]
+
+
+def key_pairs(line):
+    return json.loads(line, object_pairs_hook=list)
+
+
+class TestLedgerKindAndModel(LedgerCase):
+    def raw_lines(self):
+        with open(self.ledger, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def test_each_kind_writes_its_kind_and_model_after_the_four_keys(self):
+        sent_to = [("answer", "lab-a/one"), ("review", "lab-b/two"), ("chairman", "lab-d/four"),
+                   ("checker_pass", "lab-e/five"), ("second_look", "lab-c/three")]
+        for kind, model in sent_to:
+            result = costs.append_call(self.ledger, record(0.01), None, NOW, kind=kind, model=model)
+            self.assertTrue(result.ok, result.message)
+        lines = [key_pairs(line) for line in self.raw_lines()]
+        self.assertEqual(len(lines), 5)
+        for pairs, (kind, model) in zip(lines, sent_to):
+            self.assertEqual([key for key, _ in pairs], LINE_KEYS)
+            self.assertEqual((dict(pairs)["kind"], dict(pairs)["model"]), (kind, model))
+
+    def test_model_is_the_id_the_call_was_sent_to_not_the_reply_field(self):
+        reply_model = "provider/text-from-the-reply"
+        self.append(0.01, model="lab-b/two")
+        costs.append_call(self.ledger, record(0.01, model=reply_model), None, NOW,
+                          kind=costs.CALL_REVIEW, model="lab-c/three")
+        self.assertEqual([line["model"] for line in self.lines()], ["lab-b/two", "lab-c/three"])
+        with open(self.ledger, encoding="utf-8") as handle:
+            self.assertNotIn(reply_model, handle.read())
+
+    def test_kind_and_model_are_required(self):
+        with self.assertRaises(TypeError):
+            costs.append_call(self.ledger, record(0.01), None, NOW)
+        with self.assertRaises(TypeError):
+            costs.append_call(self.ledger, record(0.01), None, NOW, kind=costs.CALL_ANSWER)
+        self.assertFalse(os.path.exists(self.ledger))
+
+    def test_unknown_kind_or_unusable_model_writes_nothing(self):
+        bad = [("council", "lab-a/one"), (None, "lab-a/one"), ("answer", ""),
+               ("answer", None), ("answer", 5)]
+        for kind, model in bad:
+            with self.subTest(kind=kind, model=model):
+                with self.assertRaises((TypeError, ValueError)):
+                    costs.append_call(self.ledger, record(0.01), None, NOW, kind=kind, model=model)
+        self.assertFalse(os.path.exists(self.ledger))
+
+    def test_month_spend_reads_old_and_new_lines_alike(self):
+        self.write_ledger(
+            '{"at": "2026-11-20T10:00:00Z", "cost": 0.01, "estimated": false, "byok": false}\n'
+            '{"at": "2026-11-21T10:00:00Z", "cost": 0.25, "estimated": true, "byok": false}\n'
+            '{"at": "2026-11-22T10:00:00Z", "cost": 0.5, "estimated": false, "byok": false, '
+            '"kind": "chairman", "model": "lab-d/four"}\n')
+        self.append(0.125, kind=costs.CALL_REVIEW, model="lab-b/two")
+        spend = costs.read_month_spend(self.ledger, NOW)
+        self.assertTrue(spend.ok, spend.message)
+        # 0.01 + 0.25 + 0.5 + 0.125 = 0.885 over 4 lines, one of them estimated.
+        self.assertEqual(spend.total, Decimal("0.885"))
+        self.assertEqual(spend.entries, 4)
+        self.assertEqual(spend.estimated_entries, 1)
+
+
+# -- The estimate does not move ------------------------------------------------
+
+# The four default models at the listed prices (dollars per token):
+# $8 / $40, $2 / $10, $2 / $10 and $2 / $6 per million tokens.
+DEFAULT_PRICED = [
+    {"id": "openai/gpt-6.2-astra", "pricing": {"prompt": "0.000008", "completion": "0.00004"}},
+    {"id": "google/gemini-4-argon", "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
+    {"id": "anthropic/claude-sonnet-5.5", "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
+    {"id": "x-ai/grok-4.7", "pricing": {"prompt": "0.000002", "completion": "0.000006"}},
+]
+
+
+def default_estimate(**extra):
+    return costs.estimate_run(
+        package_bytes=2000,
+        council_models=[m["id"] for m in DEFAULT_PRICED],
+        chairman_model="google/gemini-4-argon", checker_model="google/gemini-4-argon",
+        checker_max_passes=2, models=DEFAULT_PRICED, max_output_tokens=8000,
+        answer_tokens=1500, reasoning_multiplier=3, bytes_per_token=4, **extra)
+
+
+class TestEstimateUnchanged(unittest.TestCase):
+    def test_figures_without_prompt_overhead(self):
+        est = default_estimate()
+        self.assertTrue(est.ok, est.message)
+        self.assertEqual(est.paid_calls, 12)
+        # 2000 bytes / 4 = 500 prompt tokens; output 1500 x 3 = 4500 tokens (cap 8000);
+        # each answer forwarded at 1500 tokens, four answers 6000.
+        # Answers (500 in): astra 0.004 + 0.18, three others 0.001 + 0.045 / 0.045 / 0.027
+        #   = 0.184 + 0.046 + 0.046 + 0.028 = 0.304.
+        # Reviews (500 + 3 x 1500 = 5000 in): 0.04 + 0.18, 0.01 + 0.045 twice, 0.01 + 0.027
+        #   = 0.22 + 0.055 + 0.055 + 0.037 = 0.367.
+        # Chairman (500 + 6000 + 6000 = 12500 in): 0.025 + 0.045 = 0.07.
+        # Two checker passes (500 in): 2 x (0.001 + 0.045) = 0.092.
+        # Second look (500 + 6000 = 6500 in): 0.013 + 0.045 = 0.058.
+        # Total 0.304 + 0.367 + 0.07 + 0.092 + 0.058 = 0.891.
+        self.assertEqual(est.total, Decimal("0.891"))
+        # At the cap (8000 out): inputs 0.007 + 0.07 + 0.025 + 0.002 + 0.013 = 0.117;
+        # outputs 2 x (0.32 + 0.08 + 0.08 + 0.048) + 0.08 + 2 x 0.08 + 0.08 = 1.376;
+        # 0.117 + 1.376 = 1.493.
+        self.assertEqual(est.total_at_cap, Decimal("1.493"))
+
+    def test_figures_with_the_shipped_prompt_overhead(self):
+        from backend import orchestrator
+        est = default_estimate(prompt_overhead_bytes=dict(orchestrator.PROMPT_OVERHEAD_BYTES))
+        self.assertTrue(est.ok, est.message)
+        # Recorded at the shipped prompts before the call records gained their new
+        # fields. The overhead adds input only, so both figures move by the same
+        # 0.007884: 0.891 + 0.007884 and 1.493 + 0.007884.
+        self.assertEqual(est.total, Decimal("0.898884"))
+        self.assertEqual(est.total_at_cap, Decimal("1.500884"))
 
 
 if __name__ == "__main__":

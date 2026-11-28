@@ -41,9 +41,10 @@ figure that cannot be kept exactly refuses the run instead. A figure equal
 to a limit passes; only a figure above it refuses.
 
 The ledger is JSON Lines, one line per paid call, holding a UTC timestamp,
-the cost, whether that cost is an estimate, and whether the call used the
-user's own provider key (BYOK). It never holds the key, the question, model
-text, a model id or a path. A call whose cost was not reported is recorded at
+the cost, whether that cost is an estimate, whether the call used the
+user's own provider key (BYOK), and then the call's kind and the configured
+model id it was sent to. It never holds the key, the question, model text,
+a model name taken from a reply, or a path. A call whose cost was not reported is recorded at
 its estimate and marked estimated, so the month's total is not undercounted.
 A month is a UTC calendar month. A missing ledger counts as zero; one that
 cannot be read or parsed, or cannot be opened for appending, refuses the run
@@ -96,6 +97,9 @@ KEY_AT = "at"
 KEY_COST = "cost"
 KEY_ESTIMATED = "estimated"
 KEY_BYOK = "byok"
+# Written after the four keys above; the reader does not need them.
+KEY_KIND = "kind"
+KEY_MODEL = "model"
 
 # Price-list field names, from OpenRouter's public model list.
 PRICING_FIELD = "pricing"
@@ -701,14 +705,21 @@ def _is_byok(call_record):
     return isinstance(usage, Mapping) and usage.get(BYOK_FIELD) is True
 
 
-def append_call(ledger_path, call_record, estimated_cost, clock):
+def append_call(ledger_path, call_record, estimated_cost, clock, *, kind, model):
     """Append one line for one paid call, as soon as its record is held.
 
     `call_record` is a call record (a mapping with "cost" and "usage", as the
     council and checker modules and ChatResult.as_dict() produce). When its
     cost is unknown, `estimated_cost` (the call's planned cost, from
-    Estimate.cost_for) is recorded instead and marked estimated.
+    Estimate.cost_for) is recorded instead and marked estimated. `kind` (one
+    of CALL_KINDS) and `model` (the configured id the call was sent to, never
+    a model name from the reply) are written after the four keys the reader
+    uses.
     """
+    if kind not in CALL_KINDS:
+        raise ValueError("The call kind must be one of %s." % ", ".join(CALL_KINDS))
+    if not isinstance(model, str) or not model:
+        raise ValueError("The model must be the id the call was sent to, as text.")
     now = _utc_now(clock)
     cost = _reported_cost(call_record.get(KEY_COST))
     estimated = cost is None
@@ -717,9 +728,10 @@ def append_call(ledger_path, call_record, estimated_cost, clock):
         if cost is None:
             raise ValueError("A call with no reported cost needs its estimated cost.")
     byok = _is_byok(call_record)
-    line = '{"%s": %s, "%s": %s, "%s": %s, "%s": %s}\n' % (
+    line = '{"%s": %s, "%s": %s, "%s": %s, "%s": %s, "%s": %s, "%s": %s}\n' % (
         KEY_AT, json.dumps(now.strftime(LEDGER_TIME_FORMAT)), KEY_COST, _plain(cost),
-        KEY_ESTIMATED, json.dumps(estimated), KEY_BYOK, json.dumps(byok))
+        KEY_ESTIMATED, json.dumps(estimated), KEY_BYOK, json.dumps(byok),
+        KEY_KIND, json.dumps(kind), KEY_MODEL, json.dumps(model))
     data = line.encode(LEDGER_ENCODING)
     problem = None
     try:

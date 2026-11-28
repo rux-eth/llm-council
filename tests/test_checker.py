@@ -16,7 +16,7 @@ import subprocess
 import sys
 import sysconfig
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +29,7 @@ if TESTS_DIR not in sys.path:
 import netguard  # noqa: E402
 import fake_openrouter as fo  # noqa: E402
 from backend import checker  # noqa: E402
+from backend import council  # noqa: E402
 from backend.package import validate_package  # noqa: E402
 
 MODULE_PATH = os.path.join(REPO_ROOT, "backend", "checker.py")
@@ -52,12 +53,31 @@ STATE_KEYS = {
 RECORD_KEYS = {
     "pass", "model", "status", "reason", "verdict", "stated_verdict", "gaps",
     "leading_language", "ignored_keys", "raw_reply", "usage", "cost",
-    "finish_reason", "failure",
+    "finish_reason", "failure", "prompt_bytes", "started_at", "finished_at",
 }
 SECOND_LOOK_KEYS = {
     "model", "status", "reason", "splits", "answer_labels", "ignored_keys",
-    "raw_reply", "usage", "cost", "finish_reason", "failure",
+    "raw_reply", "usage", "cost", "finish_reason", "failure", "prompt_bytes",
+    "started_at", "finished_at",
 }
+
+
+class StoppedClock(object):
+    """A clock that moves only when told to."""
+
+    def __init__(self, moment):
+        self.now = moment
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now = self.now + timedelta(seconds=seconds)
+
+
+# 2026-01-02 03:04:05 UTC.
+START = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+CLOCK = StoppedClock(START)
 
 
 def tearDownModule():
@@ -85,17 +105,17 @@ def text_reply(content):
     return fo.chat_reply(content, usage=dict(USAGE))
 
 
-def do_pass(fake, state=None, dont_know=(), limit=2, rendering=RENDERING, cap=CAP):
+def do_pass(fake, state=None, dont_know=(), limit=2, rendering=RENDERING, cap=CAP, clock=CLOCK):
     return checker.run_pass(
         rendering, state=state, dont_know=dont_know, model=MODEL, pass_limit=limit,
-        api_key=KEY, timeout=TIMEOUT, max_output_tokens=cap, transport=fake,
+        api_key=KEY, timeout=TIMEOUT, max_output_tokens=cap, transport=fake, clock=clock,
     )
 
 
-def look(fake, answers, rendering=RENDERING):
+def look(fake, answers, rendering=RENDERING, clock=CLOCK):
     return checker.second_look(
         rendering, answers, model=MODEL, api_key=KEY, timeout=TIMEOUT,
-        max_output_tokens=CAP, transport=fake,
+        max_output_tokens=CAP, transport=fake, clock=clock,
     )
 
 
@@ -720,7 +740,8 @@ class RequestTests(unittest.TestCase):
         fake = fo.FakeOpenRouter()
         with self.assertRaises((TypeError, ValueError)):
             checker.run_pass(RENDERING, state=None, model="", pass_limit=2, api_key=KEY,
-                             timeout=TIMEOUT, max_output_tokens=CAP, transport=fake)
+                             timeout=TIMEOUT, max_output_tokens=CAP, transport=fake,
+                             clock=CLOCK)
         self.assertEqual(fake.count("chat"), 0)
 
 
@@ -1183,7 +1204,8 @@ class UnexpectedErrorTests(unittest.TestCase):
         fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
         with self.assertRaises(ValueError):
             checker.run_pass(RENDERING, model=MODEL, pass_limit=2, api_key="",
-                             timeout=TIMEOUT, max_output_tokens=CAP, transport=fake)
+                             timeout=TIMEOUT, max_output_tokens=CAP, transport=fake,
+                             clock=CLOCK)
         self.assertEqual(fake.count("chat"), 0)
 
     def test_transport_exception_in_the_second_look_is_recorded(self):
@@ -1309,6 +1331,137 @@ class PromptContentTests(unittest.TestCase):
         message = request.json["messages"][0]
         self.assertEqual(message["role"], "system")
         self.assertIn(self.NEVER_FOLLOW, message["content"])
+
+
+
+# -- Prompt bytes and call times --------------------------------------------
+
+def sent_bytes(request):
+    """The UTF-8 bytes of every message text the fake transport received."""
+    return sum(len(m["content"].encode("utf-8")) for m in request.json["messages"])
+
+
+def during_call(clock, seconds, response):
+    """A scripted reply that moves the clock while the call is under way."""
+    def respond(request):
+        clock.advance(seconds)
+        return response
+    return respond
+
+
+# 2026-01-02 03:04:05 UTC, and 7 seconds later, as clock text.
+START_TEXT = "2026-01-02T03:04:05+00:00"
+AFTER_TEXT = "2026-01-02T03:04:12+00:00"
+
+
+class CallFieldTests(unittest.TestCase):
+
+    def test_pass_record_counts_every_message_it_sent(self):
+        fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
+        (record,) = do_pass(fake)["passes"]
+        (request,) = fake.requests_of("chat")
+        self.assertEqual(len(request.json["messages"]), 2)
+        self.assertEqual(record["prompt_bytes"], sent_bytes(request))
+        user_only = len(request.json["messages"][1]["content"].encode("utf-8"))
+        self.assertGreater(record["prompt_bytes"], user_only)
+
+    def test_pass_bytes_grow_by_the_bytes_of_added_text(self):
+        # " naïve café": space 1 + "naïve" 6 + space 1 + "café" 5 = 13 bytes
+        # (11 characters).
+        added = " naïve café"
+        plain = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
+        accented = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
+        (before,) = do_pass(plain)["passes"]
+        (after,) = do_pass(accented, rendering=RENDERING + added)["passes"]
+        self.assertEqual(after["prompt_bytes"] - before["prompt_bytes"], 13)
+
+    def test_failed_pass_keeps_its_bytes_and_times(self):
+        for failing in (fo.Raise(RuntimeError("synthetic")), fo.error_reply(400, "synthetic")):
+            with self.subTest(failing=type(failing).__name__):
+                clock = StoppedClock(START)
+                fake = fo.FakeOpenRouter().script_chat(MODEL, during_call(clock, 7, failing))
+                (record,) = do_pass(fake, clock=clock)["passes"]
+                (request,) = fake.requests_of("chat")
+                self.assertEqual(record["status"], "call_failed")
+                self.assertEqual(record["prompt_bytes"], sent_bytes(request))
+                self.assertEqual((record["started_at"], record["finished_at"]),
+                                 (START_TEXT, AFTER_TEXT))
+
+    def test_pass_times_bracket_the_call(self):
+        clock = StoppedClock(START)
+        fake = fo.FakeOpenRouter().script_chat(MODEL, during_call(clock, 7, reply("sufficient")))
+        (record,) = do_pass(fake, clock=clock)["passes"]
+        self.assertEqual(record["started_at"], START_TEXT)
+        self.assertEqual(record["finished_at"], AFTER_TEXT)
+
+    def test_copies_give_the_council_module_text_and_count(self):
+        clocks = [lambda: START,
+                  lambda: datetime(2026, 6, 1, 23, 59, 59, 123456, tzinfo=timezone(timedelta(hours=2)))]
+        for clock in clocks:
+            self.assertEqual(checker._timestamp_text(clock), council.timestamp_text(clock))
+        for bad in (lambda: datetime(2026, 1, 2), lambda: "2026-01-02"):
+            for function in (checker._timestamp_text, council.timestamp_text):
+                with self.assertRaises((TypeError, ValueError)):
+                    function(bad)
+        messages = [{"role": "system", "content": "Syst\u00e8me"},
+                    {"role": "user", "content": "na\u00efve caf\u00e9 \ud800"}]
+        # 8 + (12 + 1 + 3) = 24 bytes, written out in the council tests' terms.
+        self.assertEqual(checker._message_bytes(messages), 24)
+        self.assertEqual(council.message_bytes(messages), 24)
+
+    def test_times_are_the_same_text_as_council_call_records(self):
+        clock = StoppedClock(START)
+        fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
+        (record,) = do_pass(fake, clock=clock)["passes"]
+        self.assertEqual(record["started_at"], council.timestamp_text(clock))
+
+    def test_second_look_counts_bytes_and_brackets_the_call(self):
+        clock = StoppedClock(START)
+        fake = fo.FakeOpenRouter().script_chat(
+            MODEL, during_call(clock, 7, text_reply(json.dumps({"splits": []}))))
+        result = look(fake, ANSWERS, clock=clock)
+        (request,) = fake.requests_of("chat")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["prompt_bytes"], sent_bytes(request))
+        self.assertEqual((result["started_at"], result["finished_at"]), (START_TEXT, AFTER_TEXT))
+        attached = checker.attach_second_look(do_pass(
+            fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))), result)
+        self.assertEqual(attached["second_look"], result)
+
+    def test_failed_second_look_keeps_its_bytes_and_times(self):
+        for failing in (fo.Raise(RuntimeError("synthetic")), fo.error_reply(400, "synthetic")):
+            with self.subTest(failing=type(failing).__name__):
+                clock = StoppedClock(START)
+                fake = fo.FakeOpenRouter().script_chat(MODEL, during_call(clock, 7, failing))
+                result = look(fake, ANSWERS, clock=clock)
+                (request,) = fake.requests_of("chat")
+                self.assertEqual(result["status"], "call_failed")
+                self.assertEqual(result["prompt_bytes"], sent_bytes(request))
+                self.assertEqual((result["started_at"], result["finished_at"]),
+                                 (START_TEXT, AFTER_TEXT))
+
+    def test_second_look_not_run_has_no_bytes_or_times(self):
+        fake = fo.FakeOpenRouter()
+        result = look(fake, [("A", "Only one.")])
+        self.assertEqual(result["status"], "not_run")
+        self.assertIsNone(result["prompt_bytes"])
+        self.assertIsNone(result["started_at"])
+        self.assertIsNone(result["finished_at"])
+        self.assertEqual(fake.count("chat"), 0)
+
+    def test_clock_is_required_and_must_be_callable(self):
+        fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
+        common = dict(model=MODEL, api_key=KEY, timeout=TIMEOUT, max_output_tokens=CAP,
+                      transport=fake)
+        with self.assertRaises(TypeError):
+            checker.run_pass(RENDERING, pass_limit=2, **common)
+        with self.assertRaises(TypeError):
+            checker.second_look(RENDERING, ANSWERS, **common)
+        with self.assertRaises(TypeError):
+            checker.run_pass(RENDERING, pass_limit=2, clock=None, **common)
+        with self.assertRaises(TypeError):
+            checker.second_look(RENDERING, ANSWERS, clock="now", **common)
+        self.assertEqual(fake.count("chat"), 0)
 
 
 if __name__ == "__main__":

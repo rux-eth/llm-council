@@ -15,7 +15,7 @@ state and never changes the one it was given.
 Public shape:
 
     run_pass(rendering, *, state=None, dont_know=(), model, pass_limit,
-             api_key, timeout, max_output_tokens, transport) -> state
+             api_key, timeout, max_output_tokens, transport, clock) -> state
         One pre-run checker pass on the package rendering. `state` is None
         for pass 1, else the state the previous pass returned. `dont_know`
         names gaps of the previous pass, by rank (1 is the first), that the
@@ -23,13 +23,17 @@ Public shape:
         when the passes already used reach `pass_limit`, and with ValueError
         when the state is damaged. A failed call or a malformed reply is
         recorded and still counts as a pass, and so is an unexpected error
-        raised once the request may have been sent.
+        raised once the request may have been sent. Each pass record holds
+        the UTF-8 bytes of the messages sent and the clock's reading just
+        before and just after the call.
 
     second_look(rendering, answers, *, model, api_key, timeout,
-                max_output_tokens, transport) -> second-look result
+                max_output_tokens, transport, clock) -> second-look result
         `answers` is a sequence of (label, text) pairs: the stage 1 answers.
         Reports where they rest on different assumptions. Makes no call with
         fewer than two answers. Never raises for a failed call or a bad reply.
+        Holds the same bytes and times as a pass record; all three are None
+        when no call was made.
 
     attach_second_look(state, result) -> state
         The state with the second-look result added; nothing else changes.
@@ -44,6 +48,7 @@ checker reports facts; it never writes a confidence label.
 """
 
 import copy
+import datetime
 import json
 import re
 from collections.abc import Mapping
@@ -89,7 +94,8 @@ STATE_KEYS = (
 )
 SECOND_LOOK_RESULT_KEYS = (
     "model", "status", "reason", "splits", "answer_labels", "ignored_keys",
-    "raw_reply", "usage", "cost", "finish_reason", "failure",
+    "raw_reply", "usage", "cost", "finish_reason", "failure", "prompt_bytes",
+    "started_at", "finished_at",
 )
 
 # Only these key names, all written by this code, may appear in
@@ -291,11 +297,12 @@ class PassLimitError(CheckerError):
 # -- Pre-run pass ----------------------------------------------------------
 
 def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
-             timeout, max_output_tokens, transport):
+             timeout, max_output_tokens, transport, clock):
     """Run one pre-run checker pass and return the new checker state."""
     _check_rendering(rendering)
     _check_model(model)
     _check_limit(pass_limit)
+    _check_clock(clock)
     current = _copy_state(state)
     used = current["passes_used"]
     if used >= pass_limit:
@@ -306,11 +313,15 @@ def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
         {"role": ROLE_SYSTEM, "content": CHECKER_SYSTEM_PROMPT},
         {"role": ROLE_USER, "content": CHECKER_PACKAGE_INTRO + "\n\n" + rendering},
     ]
+    size = _message_bytes(messages)
+    started = _timestamp_text(clock)
     result, error_type = _call(model, messages, api_key=api_key, timeout=timeout,
                                max_output_tokens=max_output_tokens, transport=transport)
+    finished = _timestamp_text(clock)
 
     number = used + 1
     record = _pass_record(number, model, result)
+    record.update(_call_measures(size, started, finished))
     if error_type is not None:
         record["reason"] = CALL_UNEXPECTED_REASON.format(model=model, error_type=error_type)
     current["passes"].append(record)
@@ -573,6 +584,42 @@ def _call_fields(result):
     }
 
 
+# The two functions below give the same text and count as the council's call
+# records (council.timestamp_text and council.message_bytes), so that seconds
+# and bytes are computed alike for every call. They are copies because this
+# module imports no plugin module but the client; a test checks that both
+# give the same results for the same clock and messages.
+
+# An unpaired surrogate (possible in JSON input) is counted as its 3-byte
+# UTF-8 form, since the request escapes it rather than refusing it.
+_BYTE_ERRORS = "surrogatepass"
+
+
+def _timestamp_text(clock):
+    moment = clock()
+    if not isinstance(moment, datetime.datetime):
+        raise TypeError("clock must return a timezone-aware datetime.")
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("clock must return a timezone-aware datetime, not a naive one.")
+    return moment.isoformat()
+
+
+def _message_bytes(messages):
+    """UTF-8 byte count of the text of every message, summed; JSON framing left out."""
+    total = 0
+    for message in messages:
+        content = message["content"]
+        if not isinstance(content, str):
+            raise TypeError("Every message sent to a model must hold text.")
+        total += len(content.encode("utf-8", _BYTE_ERRORS))
+    return total
+
+
+def _call_measures(size, started, finished):
+    """The bytes sent and the clock text read just before and just after the call."""
+    return {"prompt_bytes": size, "started_at": started, "finished_at": finished}
+
+
 def _pass_record(number, model, result):
     record = {
         "pass": number,
@@ -721,10 +768,12 @@ def _is_text(value):
 
 # -- Second look -----------------------------------------------------------
 
-def second_look(rendering, answers, *, model, api_key, timeout, max_output_tokens, transport):
+def second_look(rendering, answers, *, model, api_key, timeout, max_output_tokens, transport,
+                clock):
     """Read the stage 1 answers and report assumption splits. One call at most."""
     _check_rendering(rendering)
     _check_model(model)
+    _check_clock(clock)
     pairs = _check_answers(answers)
     labels = [label for label, _ in pairs]
     result = {
@@ -740,6 +789,7 @@ def second_look(rendering, answers, *, model, api_key, timeout, max_output_token
         "finish_reason": None,
         "failure": None,
     }
+    result.update(_call_measures(None, None, None))
     if len(pairs) < MIN_ANSWERS_FOR_SECOND_LOOK:
         result["status"] = STATUS_NOT_RUN
         result["reason"] = SECOND_LOOK_NOT_RUN_REASON.format(
@@ -754,8 +804,11 @@ def second_look(rendering, answers, *, model, api_key, timeout, max_output_token
         {"role": ROLE_SYSTEM, "content": SECOND_LOOK_SYSTEM_PROMPT},
         {"role": ROLE_USER, "content": "\n\n".join(sections)},
     ]
+    size = _message_bytes(messages)
+    started = _timestamp_text(clock)
     call, error_type = _call(model, messages, api_key=api_key, timeout=timeout,
                              max_output_tokens=max_output_tokens, transport=transport)
+    result.update(_call_measures(size, started, _timestamp_text(clock)))
     result.update(_call_fields(call))
     if error_type is not None:
         result["status"] = STATUS_CALL_FAILED
@@ -903,6 +956,11 @@ def _check_model(model):
         raise TypeError("The checker model id must be a string.")
     if not model.strip():
         raise ValueError("The checker model id is empty.")
+
+
+def _check_clock(clock):
+    if not callable(clock):
+        raise TypeError("The clock must be a callable that returns a timezone-aware datetime.")
 
 
 def _check_limit(pass_limit):

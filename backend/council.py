@@ -72,7 +72,7 @@ RUN_RECORD_KEYS = (
 CALL_RECORD_KEYS = (
     "index", "stage", "role", "model", "ok", "content", "finish_reason",
     "truncated", "usage", "cost", "cost_known", "reasoning_details", "failure",
-    "reason", "started_at", "finished_at",
+    "reason", "prompt_bytes", "started_at", "finished_at",
 )
 
 # -- Labels ----------------------------------------------------------------
@@ -298,13 +298,32 @@ NO = "no"
 
 # -- Calls and their records -----------------------------------------------
 
-def _timestamp(clock):
+def timestamp_text(clock):
+    """The clock's reading as call-record text. The checker's records use it too,
+    so that a call's seconds are computed alike for every call."""
     moment = clock()
     if not isinstance(moment, datetime.datetime):
         raise TypeError("clock must return a timezone-aware datetime.")
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("clock must return a timezone-aware datetime, not a naive one.")
     return moment.isoformat()
+
+
+# Text a message holds in an unpaired surrogate (possible in JSON input) is
+# counted as its 3-byte UTF-8 form, since the request escapes it rather than
+# refusing it.
+_BYTE_ERRORS = "surrogatepass"
+
+
+def message_bytes(messages):
+    """UTF-8 byte count of the text of every message, summed; JSON framing left out."""
+    total = 0
+    for message in messages:
+        content = message["content"]
+        if not isinstance(content, str):
+            raise TypeError("Every message sent to a model must hold text.")
+        total += len(content.encode("utf-8", _BYTE_ERRORS))
+    return total
 
 
 def _user(prompt):
@@ -344,14 +363,17 @@ class Caller(object):
 
     def batch(self, stage, role, calls):
         """Run `calls` (ChatCall items) in parallel; returns (record, result) pairs in call order."""
-        started = _timestamp(self._clock)
+        # Counted from the messages handed to the client, before anything is sent.
+        sizes = [message_bytes(call.messages) for call in calls]
+        started = timestamp_text(self._clock)
         base = len(self.records)
         pairs = [None] * len(calls)
 
         # Called by the client from this thread as each call completes.
         # Results are matched to calls by position, never by model id.
         def completed(position, result):
-            record = self._record(base + position, stage, role, calls[position], result, started)
+            record = self._record(base + position, stage, role, calls[position], result, started,
+                                  sizes[position])
             pairs[position] = (record, result)
             self._hand_back(record)
 
@@ -370,7 +392,7 @@ class Caller(object):
             raise RuntimeError("The client returned %d results for %d calls." % (len(results), len(calls)))
         return pairs
 
-    def _record(self, index, stage, role, call, result, started):
+    def _record(self, index, stage, role, call, result, started, size):
         data = result.as_dict()
         return {
             "index": index,
@@ -387,8 +409,9 @@ class Caller(object):
             "reasoning_details": data["reasoning_details"],
             "failure": data["failure"],
             "reason": None if result.ok else _failure_reason(result),
+            "prompt_bytes": size,
             "started_at": started,
-            "finished_at": _timestamp(self._clock),
+            "finished_at": timestamp_text(self._clock),
         }
 
     def _hand_back(self, record):
@@ -788,7 +811,7 @@ def _aborted(record, caller, clock):
         "The run was aborted because %s raised %s%s%s; no further paid call was made, and "
         "everything gathered so far is kept." % (name, kind, where, others)
     )
-    record["finished_at"] = _timestamp(clock)
+    record["finished_at"] = timestamp_text(clock)
     return copy.deepcopy(record)
 
 
@@ -890,7 +913,7 @@ def run_council(
         "min_answers": min_answers,
         "conditional": bool(gaps),
         "unresolved_gaps": gaps,
-        "started_at": _timestamp(clock),
+        "started_at": timestamp_text(clock),
         "finished_at": None,
         "calls": caller.records,
         "answers": [],
@@ -913,7 +936,7 @@ def run_council(
             "Only %d of %d council models answered, below the minimum of %d, so the run stopped "
             "after stage 1 with no reviews and no chairman call." % (len(answers), len(models), min_answers)
         )
-        record["finished_at"] = _timestamp(clock)
+        record["finished_at"] = timestamp_text(clock)
         return copy.deepcopy(record)
 
     mapping = assign_labels(answers, rng)
@@ -953,5 +976,5 @@ def run_council(
             "The chairman gave no answer, so the run has no answer; stages 1 and 2 are kept. %s"
             % chairman["reason"]
         )
-    record["finished_at"] = _timestamp(clock)
+    record["finished_at"] = timestamp_text(clock)
     return copy.deepcopy(record)
