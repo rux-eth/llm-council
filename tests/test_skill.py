@@ -164,15 +164,31 @@ RULE_ANCHORS = (
     ("only sources within the limit go in at the start",
      "Attach at the start only the sources within the limit"),
     ("the message after asking for the question is the request",
-     "the user's next message is the request for the council"),
+     "the user's next message is the council question"),
     ("that request is started as a run Claude starts",
-     "start the run as a run you start"),
+     "start the run with it, as a run you start"),
     ("the notice before the start of that request",
-     "tell the user in one sentence that you are about to ask the council"),
+     "first give the notice of rule 1, then call `council_start`"),
     ("the question is not answered instead of starting the run",
-     "Do not answer the question yourself instead"),
+     "Never answer that message yourself"),
     ("the user is not asked again whether to use the council",
-     "Do not ask again whether the user wants the council"),
+     "do not ask again whether the user wants the council"),
+    ("Claude's own question says the next message goes to the council and needs a Yes",
+     "I will send your next message to the council as the question, and Claude Code will ask you for a Yes first"),
+    ("a reply that plainly withdraws the request starts nothing",
+     "plainly withdraws the request (for example \"never mind\"), start nothing"),
+    ("the package question is one sentence ending with a question mark",
+     "one sentence that ends with a question mark, and nothing follows it"),
+    ("the package question holds no instruction about the answer's form",
+     "Leave out any instruction about the form of the answer"),
+    ("the reason sentence follows the confidence label directly",
+     "the reason sentence directly after it, with nothing between them"),
+    ("with no stance record nothing about stance is written",
+     "With no stance record, write nothing about stance, not even that there is none"),
+    ("Claude Code's own task tool is not a council call",
+     "Checking the running task's status with Claude Code's own task tool is allowed; it is not a council call"),
+    ("nothing else about a running call is called",
+     "Call nothing else about the run"),
     ("the relay order is fixed",
      "Relay in exactly this order and add nothing to it"),
     ("the stance note never comes first",
@@ -570,6 +586,30 @@ def check_rule_anchors(root):
             for rule, phrase in RULE_ANCHORS if phrase not in text]
 
 
+# The standing rule on the message after Claude asked for the question, and the
+# words Claude uses when it asks.
+COUNCIL_QUESTION_RULE = "the user's next message is the council question"
+ASK_WORDS = ('"What question should I put to the council? I will send your next message to the '
+             'council as the question, and Claude Code will ask you for a Yes first."')
+NUMBERED_LINE = re.compile(r"^[0-9]+\. ")
+
+
+def check_council_question_rule(root):
+    """The rule is a numbered standing rule above the flow, and the flow's
+    typed-with-no-question step asks in the words that carry it."""
+    text = read_text(root, SKILL_FILE) or ""
+    problems = []
+    rules = text.split("## Rules that protect money and data", 1)[-1].split("## The flow", 1)[0]
+    if not any(NUMBERED_LINE.match(line) and COUNCIL_QUESTION_RULE in line
+               for line in rules.splitlines()):
+        problems.append("the rule on the user's next message is not a numbered standing rule")
+    flow = text.split("## The flow", 1)[-1].split("## Building the package", 1)[0]
+    if not any(line.lstrip().startswith("- Typed with no question:") and ASK_WORDS in line
+               for line in flow.splitlines()):
+        problems.append("the typed-with-no-question step does not ask in the prescribed words")
+    return problems
+
+
 def check_section_list(root):
     """The sections the skill lists for council_details equal the code's."""
     _, _, body = read_frontmatter(read_text(root, SKILL_FILE))
@@ -692,6 +732,9 @@ class SkillFileTest(unittest.TestCase):
 
     def test_details_sections_equal_the_code(self):
         self.assertEqual(check_section_list(REPO_ROOT), [])
+
+    def test_next_message_rule_is_standing_and_the_ask_carries_it(self):
+        self.assertEqual(check_council_question_rule(REPO_ROOT), [])
 
     def test_staleness_limit_is_the_manifest_default_with_its_setting(self):
         self.assertEqual(check_staleness_days(REPO_ROOT), [])
@@ -1129,6 +1172,19 @@ class PlantedFaultTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 write_text(root, SKILL_FILE, remove_sentence(original, phrase))
                 self.assertIn("the skill no longer states the rule: %s" % rule, check_rule_anchors(root))
+
+    def test_next_message_rule_moved_into_the_flow_is_caught(self):
+        def plant(root):
+            text = read_text(root, SKILL_FILE)
+            line = next(l for l in text.splitlines() if COUNCIL_QUESTION_RULE in l)
+            text = text.replace(line + "\n", "", 1)
+            write_text(root, SKILL_FILE, text.replace(
+                "## Building the package", line.split(". ", 1)[1] + "\n\n## Building the package", 1))
+        self.assert_plant_fails(check_council_question_rule, plant)
+
+    def test_ask_without_the_prescribed_words_is_caught(self):
+        self.assert_plant_fails(check_council_question_rule, lambda r: replace_text(
+            r, SKILL_FILE, ASK_WORDS, '"What question should I put to the council?"'))
 
     def test_fifth_details_section_is_caught(self):
         self.assert_plant_fails(check_section_list, lambda r: replace_text(
