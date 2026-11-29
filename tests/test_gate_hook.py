@@ -321,6 +321,25 @@ class TestRunCalls(HookCase):
         server.record_execution(RUN_2)
         self.assert_denied(pre_input(CHECK, run_id=RUN_2, tool_use_id="toolu-5"), gate.REASON_RUN_LIMITS)
 
+    def test_a_ceiling_of_four_allows_three_checks_with_no_prompt(self):
+        server = self.server_gate()
+        server.create_run_record(RUN_1, SESSION_A, 4)
+        self.assertIs(server.record_pass(RUN_1), True)
+        # Passes 2, 3 and 4 come through council_check, each allowed outright.
+        for number in (2, 3, 4):
+            tool_use_id = "toolu-pass-%d" % number
+            decision, _ = self.decide(pre_input(CHECK, run_id=RUN_1, tool_use_id=tool_use_id))
+            self.assertEqual(decision, "allow")
+            # The server consumes the ticket before it records the pass.
+            os.remove(os.path.join(self.folder, expected_name("ticket", [tool_use_id])))
+            self.assertIs(server.record_pass(RUN_1), True)
+        # A fifth pass: the hook denies it and the server refuses to record it.
+        self.assert_denied(pre_input(CHECK, run_id=RUN_1, tool_use_id="toolu-pass-5"),
+                           gate.REASON_RUN_LIMITS)
+        refusal = server.record_pass(RUN_1)
+        self.assertIsInstance(refusal, str)
+        self.assertTrue(refusal)
+
     def test_plan_mode_continuation(self):
         server = self.server_gate()
         server.create_run_record(RUN_1, SESSION_A, 2)

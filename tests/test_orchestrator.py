@@ -206,6 +206,9 @@ def make_env(tmp, overrides):
         PREFIX + "CHECKER_MODEL": CHAIRMAN,
         PREFIX + "RUNS_DIR": os.path.join(tmp, "runs"),
         PREFIX + "LEDGER_PATH": os.path.join(tmp, "ledger.jsonl"),
+        # The figures of these tests were worked out at a pass limit of 2; a
+        # test of the shipped default passes checker_max_passes=None.
+        PREFIX + "CHECKER_MAX_PASSES": "2",
     }
     for key, value in overrides.items():
         if value is None:
@@ -940,7 +943,7 @@ class TestMarks(Base):
         h.responder.checker_replies.append(SUFFICIENT)
         self.assertEqual(h.check(run_id).parts["pass_number"], 2)
 
-    def test_gap_marked_and_reported_again_appears_twice(self):
+    def test_gap_marked_and_reported_again_word_for_word_appears_once(self):
         h = self.harness()
         run_id = self.started(h)
         h.responder.checker_replies.append(TWO_GAPS)
@@ -950,11 +953,21 @@ class TestMarks(Base):
             outcome = h.orch.run(run_id)
         self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
         gaps = spy.call_args.kwargs["unresolved_gaps"]
-        self.assertEqual([g["needed"] for g in gaps], ["the team's budget", "the team's budget"])
+        # The repeat has the marked gap's needed text, so it is treated as marked.
+        self.assertEqual([g["needed"] for g in gaps], ["the team's budget"])
+        self.assertTrue(gaps[0]["user_does_not_know"])
         self.assertIn(orchestrator.CONDITIONAL_ANSWER_NOTE, outcome.sentences)
 
 
 # -- Criterion 9: result parts ---------------------------------------------------
+
+class TestShippedPassLimit(Base):
+    def test_the_estimate_plans_four_passes_at_the_shipped_default(self):
+        h = self.harness(checker_max_passes=None)
+        with mock.patch.object(costs, "estimate_run", side_effect=costs.estimate_run) as spy:
+            self.assertEqual(h.start().status, orchestrator.OUTCOME_RESULT)
+        self.assertEqual(spy.call_args.kwargs["checker_max_passes"], 4)
+
 
 class TestResultParts(Base):
     def test_start_and_check_parts(self):
@@ -974,7 +987,10 @@ class TestResultParts(Base):
         self.assertEqual([g["number"] for g in parts["gaps"]], [1, 2])
         self.assertEqual(parts["gaps"][0]["needed"], "the team's budget")
         self.assertEqual(parts["leading_language"], ["obviously"])
-        self.assertEqual([g["needed"] for g in parts["askable"]], ["the team's budget"])
+        self.assertNotIn("askable", parts)
+        self.assertEqual(parts["open"], [1])
+        self.assertEqual(parts["notes"], [2])
+        self.assertEqual(parts["dont_know"], [])
         self.assertEqual((parts["passes_used"], parts["passes_allowed"]), (1, 2))
         self.assertEqual(len(parts["adjustments"]), len(validated.adjustments))
         self.assertEqual(set(parts["estimate"]), {"total", "total_at_cap", "message"})

@@ -48,10 +48,10 @@
     "checker_max_passes": {
       "type": "number",
       "title": "Checker passes",
-      "description": "How many times the checker may read the context before a run, from 1 to 3.",
-      "default": 2,
+      "description": "How many times the checker may read the context before a run, from 1 to 6.",
+      "default": 4,
       "min": 1,
-      "max": 3
+      "max": 6
     },
     "confidence_high_agreement": {
       "type": "number",

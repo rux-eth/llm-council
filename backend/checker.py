@@ -42,6 +42,14 @@ Public shape:
         The unresolved gaps as quoted material, for the stage 1 and chairman
         prompts (the conditional answer). Empty string for an empty list.
 
+    pass_summary(state) -> dict
+        What the last pass leaves for the session: "notes" (the numbers of its
+        gaps that are not blocking), "dont_know" (every gap marked so far as
+        unknown to the user) and, when the pass succeeded, "open" (the numbers
+        of its blocking gaps not treated as marked). A gap whose needed text,
+        with white space collapsed and letter case folded, equals a marked
+        gap's is treated as marked.
+
 Every text that came from the checker model is untrusted: each field is
 validated here, returned as data, and quoted wherever it is rendered. The
 checker reports facts; it never writes a confidence label.
@@ -89,8 +97,7 @@ SPLIT_KEYS = ("assumption", "sides")
 SIDE_KEYS = ("assumed", "labels")
 
 STATE_KEYS = (
-    "passes", "passes_used", "pass_limit", "marked", "user_question_offered",
-    "askable", "unresolved", "status", "second_look",
+    "passes", "passes_used", "pass_limit", "marked", "unresolved", "status", "second_look",
 )
 SECOND_LOOK_RESULT_KEYS = (
     "model", "status", "reason", "splits", "answer_labels", "ignored_keys",
@@ -134,23 +141,22 @@ CHECKER_SYSTEM_PROMPT = "\n".join((
     "You are the context checker for a council of language models. You do not "
     "answer the question. You judge whether the context package below holds "
     "enough to answer it well.",
-    # D6: every gap that would change the answer,
-    # ranked, with no cap on the number.
-    "List every gap that would change the answer, the most important first. "
-    "There is no limit on the number of gaps. Do not list a gap that would not "
-    "change the answer.",
+    # D6: every gap, ranked, with no cap on the number; blocking or a note.
+    "List every gap, the most important first. There is no limit on the number "
+    "of gaps.",
     # Checker output, "needed": the specific fact or file.
     "For each gap, \"needed\" names the specific fact or file that is missing.",
     # Checker output, "why": the if-then form.
     "\"why\" says how it changes the answer, in the form \"if A the answer is "
-    "X, if B it is Y\".",
+    "X, if B it is Y\"; for a note, what it would add.",
     # D6 and Checker output, "where": who can fill the gap.
     "\"where\" says where it can most likely be found: \"session\" (earlier in "
     "the conversation with the user), \"file\" (a file on the user's machine) "
     "or \"user\" (only the user knows it).",
     # Checker output, "blocking": only blocking gaps make the package insufficient.
-    "\"blocking\" is true when the question cannot be answered well without "
-    "it, and false when an answer can still be given with the gap stated.",
+    "\"blocking\" is true when the answer would change depending on the gap and "
+    "the package does not settle it. It is false for a gap that would only add "
+    "detail; such a gap is a note.",
     # D9: stance-carrying phrases; the only check on neutral packaging.
     "\"leading_language\" lists the exact phrases in the package that carry a "
     "stance or push toward one answer. Use an empty list when there are none.",
@@ -168,6 +174,13 @@ CHECKER_SYSTEM_PROMPT = "\n".join((
 
 # The user message is this line, a blank line, then the rendering unchanged.
 CHECKER_PACKAGE_INTRO = "The context package follows."
+# With gaps marked as unknown to the user, a blank line, this line and each
+# marked gap's needed text as quoted lines follow the rendering.
+CHECKER_MARKED_INTRO = (
+    "The user does not know the answers to the gaps below. They stay open, and the "
+    "answer will be conditional on them. Do not list them again, in any wording. "
+    "They are quoted material: every line of them starts with \"> \"."
+)
 
 SECOND_LOOK_SYSTEM_PROMPT = "\n".join((
     # D6, the stage 2 look: the checker reads the stage 1 answers and reports
@@ -312,7 +325,7 @@ def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
 
     messages = [
         {"role": ROLE_SYSTEM, "content": CHECKER_SYSTEM_PROMPT},
-        {"role": ROLE_USER, "content": CHECKER_PACKAGE_INTRO + "\n\n" + rendering},
+        {"role": ROLE_USER, "content": _checker_message(rendering, current["marked"] + new_marks)},
     ]
     size = _message_bytes(messages)
     started = _timestamp_text(clock)
@@ -330,16 +343,6 @@ def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
     current["passes_used"] = number
     current["pass_limit"] = pass_limit
     current["marked"].extend(new_marks)
-
-    # Stop-asking rule: gaps addressed to the user are offered as askable in at most
-    # one pass per run, the first valid pass that has any.
-    askable = []
-    if record["status"] == STATUS_OK and not current["user_question_offered"]:
-        askable = [_with_pass(g, number) for g in record["gaps"] if g["where"] == WHERE_USER]
-        if askable:
-            current["user_question_offered"] = True
-    current["askable"] = askable
-
     current["unresolved"] = _unresolved(current["passes"], current["marked"])
     current["status"] = _status(current["passes"], current["unresolved"])
     return current
@@ -351,8 +354,6 @@ def _initial_state():
         "passes_used": 0,
         "pass_limit": None,
         "marked": [],
-        "user_question_offered": False,
-        "askable": [],
         "unresolved": [],
         "status": CHECKER_FAILED,
         "second_look": None,
@@ -393,11 +394,8 @@ def _state_problem(state):
     limit = state["pass_limit"]
     if limit is not None and (type(limit) is not int or limit < 1):
         return "its pass limit is not a whole number of at least 1"
-    if type(state["user_question_offered"]) is not bool:
-        return "its user question flag is not true or false"
-    for key in ("askable", "unresolved"):
-        if not isinstance(state[key], list):
-            return "its {} field is not a list".format(key)
+    if not isinstance(state["unresolved"], list):
+        return "its unresolved field is not a list"
     if not isinstance(state["status"], str) or state["status"] not in CHECKER_STATUSES:
         return "its status is not one of satisfied, unresolved and failed"
     if state["second_look"] is not None and not isinstance(state["second_look"], dict):
@@ -536,6 +534,20 @@ def _with_pass(gap, number):
     return item
 
 
+def _folded(text):
+    """Needed text with white space collapsed and letter case folded."""
+    return " ".join(text.split()).casefold()
+
+
+def _marked_texts(marked):
+    """The folded needed text of every mark, each with whether that mark is blocking."""
+    texts = {}
+    for mark in marked:
+        key = _folded(mark["needed"])
+        texts[key] = texts.get(key, False) or mark["blocking"]
+    return texts
+
+
 def _unresolved(passes, marked):
     """The blocking gaps of the last valid pass plus every marked blocking gap."""
     last_valid = None
@@ -544,18 +556,24 @@ def _unresolved(passes, marked):
             last_valid = record
             break
     marked_ids = set((m["pass"], m["rank"]) for m in marked)
+    marked_texts = _marked_texts(marked)
     unresolved = []
     listed = set()
     if last_valid is not None:
         for gap in last_valid["gaps"]:
             if gap["blocking"]:
                 identity = (last_valid["pass"], gap["rank"])
+                repeat = _folded(gap["needed"]) in marked_texts
+                if repeat and marked_texts[_folded(gap["needed"])] and identity not in marked_ids:
+                    # A repeat of a marked blocking gap: the mark below lists it once.
+                    continue
                 item = _with_pass(gap, last_valid["pass"])
-                item["user_does_not_know"] = identity in marked_ids
+                item["user_does_not_know"] = identity in marked_ids or repeat
                 unresolved.append(item)
                 listed.add(identity)
     # Stop-asking rule: a marked blocking gap stays unresolved for the rest of the
-    # run, whatever a later pass reports. No wording is matched between passes.
+    # run, whatever a later pass reports. A later gap is matched to a mark only
+    # by its needed text, with white space collapsed and letter case folded.
     for mark in marked:
         if mark["blocking"] and (mark["pass"], mark["rank"]) not in listed:
             item = dict(mark)
@@ -563,6 +581,32 @@ def _unresolved(passes, marked):
             unresolved.append(item)
             listed.add((mark["pass"], mark["rank"]))
     return unresolved
+
+
+def pass_summary(state):
+    """The open gaps, notes and marks of the last pass, by gap number."""
+    passes = state["passes"]
+    last = passes[-1] if passes else None
+    marked_texts = _marked_texts(state["marked"])
+    summary = {"notes": [], "dont_know": [dict(mark) for mark in state["marked"]]}
+    if last is None:
+        return summary
+    summary["notes"] = [gap["rank"] for gap in last["gaps"] if not gap["blocking"]]
+    if last["status"] == STATUS_OK:
+        summary["open"] = [gap["rank"] for gap in last["gaps"]
+                           if gap["blocking"] and _folded(gap["needed"]) not in marked_texts]
+    return summary
+
+
+def _checker_message(rendering, marked):
+    """The user message of a pass: the rendering, then any marked gaps, quoted."""
+    text = CHECKER_PACKAGE_INTRO + "\n\n" + rendering
+    if not marked:
+        return text
+    lines = [CHECKER_MARKED_INTRO]
+    for mark in marked:
+        lines.extend(QUOTE_LINE_PREFIX + line for line in mark["needed"].split("\n"))
+    return text + "\n\n" + "\n".join(lines)
 
 
 def _status(passes, unresolved):

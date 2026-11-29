@@ -1400,7 +1400,7 @@ class ModuleBoundaryTest(unittest.TestCase):
     # Standard-library modules the client may import, written out by hand.
     ALLOWED_IMPORTS = {
         "collections", "concurrent", "dataclasses", "http", "json", "math",
-        "os", "socket", "ssl", "threading", "time", "typing", "urllib",
+        "os", "re", "socket", "ssl", "threading", "time", "typing", "urllib",
     }
 
     def tree(self):

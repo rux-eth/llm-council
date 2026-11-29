@@ -7,7 +7,8 @@ This module reads no settings, no environment variables and no clock of its
 own, and holds no default path: the runs folder (absolute, already
 expanded), whether saving is on, the size limit, the clock, the random
 source, the key to guard against and the owner id are all arguments. It
-imports two constants from the plugin and nothing else.
+imports two constants and the key-identifier scrub from the plugin and
+nothing else.
 
 Public shape:
 
@@ -66,7 +67,7 @@ import re
 import stat
 from typing import Optional, Tuple
 
-from .openrouter import REDACTION
+from .openrouter import REDACTION, scrub_key_identifier
 from .package import SAVED_RUN_MARKER_KEY
 
 # -- Fixed forms -----------------------------------------------------------
@@ -586,6 +587,8 @@ def _save(runs_dir, save_runs, run_id, phase, now, random_source, owner_id, secr
         return _not_saved(UNSERIALIZABLE.format(part=part, kind=exc.kind))
     clean[KEY_NON_FINITE] = found
     text = json.dumps(clean, indent=JSON_INDENT, allow_nan=False)
+    # OpenRouter's key identifier is scrubbed silently; it is not the key.
+    text = scrub_key_identifier(text)
     text, redacted = _redact(text, secret)
     if redacted:
         try:

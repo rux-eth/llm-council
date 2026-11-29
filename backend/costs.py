@@ -5,7 +5,9 @@ Plain functions over plain data. The limits, the estimate settings, the
 output cap, the ledger path, the parsed model list, the configured model ids,
 the package size, the prompt overhead and the clock are all arguments. This
 module reads no settings, no environment variables and no clock of its own,
-and it imports no other backend module. It decides nothing about saving runs:
+and it imports one function from the OpenRouter client (`refused_unpaid`, the
+one place that knows which refusals cost nothing) and no other backend name.
+It decides nothing about saving runs:
 the ledger is written whether or not runs are saved.
 
     estimate_run(...)            -> Estimate     the expected cost of one run
@@ -64,6 +66,8 @@ import math
 import os
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
+from .openrouter import refused_unpaid
+
 # The one named assumption about units: OpenRouter reports usage.cost in
 # credits, and one credit is taken to be one US dollar. No saved source states
 # it; the key limit "in USD" and the dollar list prices imply it. A live run
@@ -100,6 +104,13 @@ KEY_BYOK = "byok"
 # Written after the four keys above; the reader does not need them.
 KEY_KIND = "kind"
 KEY_MODEL = "model"
+# The field of a call record that holds its failure (the client's dict form).
+KEY_FAILURE = "failure"
+# Said of a call OpenRouter refused before it reached a model.
+REFUSED_CALL_RECORDED = ("Recorded a call that OpenRouter refused before it reached a model, "
+                         "at $0, in the spend ledger.")
+REFUSED_CALLS_NOTE = (" %d of them %s refused by OpenRouter before reaching a model and cost "
+                      "nothing.")
 
 # Price-list field names, from OpenRouter's public model list.
 PRICING_FIELD = "pricing"
@@ -721,7 +732,8 @@ def append_call(ledger_path, call_record, estimated_cost, clock, *, kind, model)
     if not isinstance(model, str) or not model:
         raise ValueError("The model must be the id the call was sent to, as text.")
     now = _utc_now(clock)
-    cost = _reported_cost(call_record.get(KEY_COST))
+    unpaid = refused_unpaid(call_record.get(KEY_FAILURE))
+    cost = decimal.Decimal(0) if unpaid else _reported_cost(call_record.get(KEY_COST))
     estimated = cost is None
     if estimated:
         cost = _money(estimated_cost)
@@ -750,8 +762,11 @@ def append_call(ledger_path, call_record, estimated_cost, clock, *, kind, model)
                    "amount. Make the ledger file and its folder writable, or set ledger_path "
                    "to a writable file %s." % (ledger_path, problem, _usd(cost), FIX_HINT))
         return LedgerWrite(ok=False, cost=cost, estimated=estimated, byok=byok, message=message)
-    message = "Recorded a paid call of %s%s in the spend ledger." % (
-        _usd(cost), " (an estimate: the cost was not reported)" if estimated else "")
+    if unpaid:
+        message = REFUSED_CALL_RECORDED
+    else:
+        message = "Recorded a paid call of %s%s in the spend ledger." % (
+            _usd(cost), " (an estimate: the cost was not reported)" if estimated else "")
     return LedgerWrite(ok=True, cost=cost, estimated=estimated, byok=byok, message=message)
 
 
@@ -837,12 +852,15 @@ def _calls(count):
 
 def run_total(call_records):
     """Sum the reported costs of a run's call records (every paid call,
-    failed ones included). An unknown cost is counted, never added as 0."""
+    failed ones included). An unknown cost is counted, never added as 0; a
+    call OpenRouter refused before it reached a model is a known 0."""
     records = list(call_records)
     known = decimal.Decimal(0)
-    known_calls = unknown = byok = 0
+    known_calls = unknown = byok = refused = 0
     for call_record in records:
-        cost = _reported_cost(call_record.get(KEY_COST))
+        unpaid = refused_unpaid(call_record.get(KEY_FAILURE))
+        refused += unpaid
+        cost = decimal.Decimal(0) if unpaid else _reported_cost(call_record.get(KEY_COST))
         byok += _is_byok(call_record)
         if cost is None:
             unknown += 1
@@ -864,6 +882,8 @@ def run_total(call_records):
     else:
         message = "This run cost %s over %s." % (_usd(known), _calls(len(records)))
         known_cost = known
+    if refused:
+        message += REFUSED_CALLS_NOTE % (refused, "was" if refused == 1 else "were")
     if byok:
         message += (" %s used your own provider key (BYOK), so the provider's own charges "
                     "are not included." % _calls(byok))

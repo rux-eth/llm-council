@@ -184,7 +184,7 @@ PROSE_DEFAULTS_STATED = ("per_run_limit_usd", "monthly_limit_usd", "ticket_lifet
 # council model, one chairman call and one second look, and between one
 # checker pass (the start always makes the first) and the pass limit.
 PAID_CALLS_SENTENCE = re.compile(
-    r"At the default settings a run makes ([0-9]+) or ([0-9]+) paid calls")
+    r"At the default settings a run makes ([0-9]+) to ([0-9]+) paid calls")
 MOST_PASSES_SENTENCE = re.compile(
     r"With `checker_max_passes` at its highest value, ([0-9]+), a run makes up to ([0-9]+)\.")
 CALLS_PER_COUNCIL_MODEL = 2
@@ -232,9 +232,17 @@ REQUIRED_STATEMENTS = (
                    "goes to that model's vendor even when you changed the other models."),
     ("## Presets", "The estimate does not change with the reasoning effort, and a higher "
                    "effort can cost more than the estimate."),
+    ("## Using it", "asks you only what it could not settle, in one message per round"),
+    ("## Using it", "A gap that would only add detail is a note and is never asked."),
+    ("## Using it", "\"I don't know\" is a fine answer: that gap is not asked again"),
+    ("## Limits of a run", "the run stops at once: no further call is sent"),
+    ("## Saved runs and the spend ledger", "is recorded at $0 and not as an estimate"),
+    ("## The OpenRouter key", "that identifier is replaced with `[redacted]` in everything the "
+                              "plugin stores or returns"),
 )
 FLAT_STATEMENTS = (
     "and so does the short form `/council`",
+    "has been seen to ask up to three times in a run",
     "To remove the stored key, send an empty value",
 )
 
@@ -973,16 +981,20 @@ class TestCostFigures(unittest.TestCase):
         self.assertEqual(cost_problems(read_text(REPO_ROOT, README_FILE), shipped_defaults()), [])
 
     def test_the_figures_at_todays_defaults(self):
-        # 0.898884 and 1.500884 to the cent; the reach: each byte more adds
-        # a quarter token to all 12 calls, whose input prices sum to 14e-6 +
-        # 14e-6 + 2e-6 + 2 x 2e-6 + 2e-6 = 36e-6 a token, so the $2 limit is
-        # reached about (2.00 - 0.898884) / 36e-6 x 4 = 122,346 bytes above
-        # 2,000, near 124,346, which rounds down to 124,000.
+        # At four passes with no prompt overhead: 0.983 and 1.655 (one more
+        # checker pass of 500 tokens in and 4,500 out at $2/$10 per million
+        # adds 0.001 + 0.045 = 0.046 to 0.891 twice; at the cap 8,000 out adds
+        # 0.001 + 0.08 = 0.081 to 1.493 twice). The prompt overheads add about
+        # 0.0093 of input: 0.99 and 1.66 to the cent. The reach: each byte more
+        # adds a quarter token to all 14 calls, whose input prices sum to 14e-6
+        # + 14e-6 + 2e-6 + 4 x 2e-6 + 2e-6 = 40e-6 a token, so the $2 limit is
+        # reached about (2.00 - 0.992) / 40e-6 x 4 = 100,800 bytes above 2,000,
+        # near 102,800, which rounds down to 102,000.
         defaults = shipped_defaults()
         estimate = estimate_at(defaults, 2000)
         self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
-                         ("0.90", "1.50"))
-        self.assertEqual(limit_reach(defaults), 124000)
+                         ("0.99", "1.66"))
+        self.assertEqual(limit_reach(defaults), 102000)
 
     def test_answer_length_changed_without_the_readme_is_caught(self):
         defaults = dict(shipped_defaults(), estimate_answer_tokens=1600)
@@ -1174,10 +1186,10 @@ class TestReadmeFigures(unittest.TestCase):
         self.assertEqual(allowed_column_problems(readme_text()), [])
 
     def test_the_allowed_cells_by_hand(self):
-        # Written from the code's bounds: minimum 1 and maximum 3; above 0.5
+        # Written from the code's bounds: minimum 1 and maximum 6; above 0.5
         # and maximum 1.0; minimum 2 with no maximum; above 0.
         rows = settings_rows(readme_text())
-        self.assertEqual(rows["checker_max_passes"][ALLOWED_COLUMN], "1 to 3")
+        self.assertEqual(rows["checker_max_passes"][ALLOWED_COLUMN], "1 to 6")
         self.assertTrue(rows["confidence_high_agreement"][ALLOWED_COLUMN].startswith(
             "above 0.5, at most 1"))
         self.assertEqual(rows["confidence_ranking_min_voters"][ALLOWED_COLUMN], "2 or more")
@@ -1190,7 +1202,7 @@ class TestReadmeFigures(unittest.TestCase):
                          ("| `2` | 2 or more |", "| `2` | 3 or more |"),
                          ("| the preset's | above 0 |", "| the preset's | above 1 |"),
                          ("| `0.75` | above 0.5, at most 1 |", "| `0.75` | above 0.5, at most 2 |"),
-                         ("| `2` | 1 to 3 |", "| `2` | 1 to 3, or 4 |")):
+                         ("| `4` | 1 to 6 |", "| `4` | 1 to 6, or 7 |")):
             with self.subTest(plant=new):
                 self.assertNotEqual(allowed_column_problems(changed(readme_text(), old, new)), [])
 
@@ -1224,9 +1236,9 @@ class TestReadmeFigures(unittest.TestCase):
 
     def test_the_paid_call_counts_by_hand(self):
         # 4 answers + 4 reviews + 1 chairman + 1 second look = 10, plus one
-        # to two checker passes at the defaults (11 or 12) and three at the
-        # highest pass limit (13).
-        self.assertEqual(paid_call_counts(shipped_defaults()), (11, 12, 13))
+        # to four checker passes at the defaults (11 to 14) and six at the
+        # highest pass limit (16).
+        self.assertEqual(paid_call_counts(shipped_defaults()), (11, 14, 16))
 
     def test_the_counts_agree_with_the_estimate(self):
         defaults = shipped_defaults()
@@ -1239,13 +1251,13 @@ class TestReadmeFigures(unittest.TestCase):
         self.assertEqual(paid_call_problems(readme_text(), shipped_defaults()), [])
 
     def test_planted_counts_are_caught(self):
-        for old, new in (("makes 11 or 12 paid calls", "makes 9 or 10 paid calls"),
-                         ("a run makes up to 13.", "a run makes up to 14.")):
+        for old, new in (("makes 11 to 14 paid calls", "makes 11 to 12 paid calls"),
+                         ("a run makes up to 16.", "a run makes up to 13.")):
             with self.subTest(plant=new):
                 self.assertNotEqual(paid_call_problems(changed(readme_text(), old, new),
                                                        shipped_defaults()), [])
         self.assertNotEqual(paid_call_problems(readme_text(), dict(
-            shipped_defaults(), checker_max_passes=3)), [])
+            shipped_defaults(), checker_max_passes=2)), [])
 
 
 class TestReadmeWordForWord(unittest.TestCase):
@@ -1291,10 +1303,10 @@ class TestPresetTable(unittest.TestCase):
                          [])
 
     def test_the_default_preset_estimates_by_hand(self):
-        # karpathy at 2,000 bytes is the shipped estimate: $0.90 and $1.50.
+        # karpathy at 2,000 bytes is the shipped estimate: $0.99 and $1.66.
         row = [cells for cells in table_rows(readme_sections(readme_text())[PRESETS_HEADING])
                if cells[0] == "`karpathy`"][0]
-        self.assertEqual(row[6:], ["$0.90", "$1.50"])
+        self.assertEqual(row[6:], ["$0.99", "$1.66"])
 
     def test_a_member_changed_in_the_readme_only_is_caught(self):
         planted = changed(readme_text(), "`x-ai/grok-4.3`", "`x-ai/grok-4.2`")

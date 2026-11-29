@@ -92,8 +92,9 @@ class Wired(object):
             json.dump(dict({"models": list(MEMBERS)}, **(script or {})), handle)
         self.env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp,
                     "CLAUDE_PLUGIN_DATA": self.data, server_tests.LOG_ENV: self.protocol_log}
+        # The figures below were worked out at a pass limit of 2.
         opts = {"council_models": ",".join(MEMBERS), "chairman_model": CHAIRMAN,
-                "checker_model": CHAIRMAN,
+                "checker_model": CHAIRMAN, "checker_max_passes": "2",
                 "runs_dir": self.runs_dir, "ledger_path": self.ledger, "openrouter_api_key": key}
         opts.update(options or {})
         for name, value in opts.items():
@@ -374,8 +375,8 @@ class TestResultText(unittest.TestCase):
         w = Wired(self, script=self.script()).initialize()
         raw = package(sources=[{"label": "outside-source", "date": today(), "content": "c"}])
         run_id, text = started(self, w, raw=raw)
-        # The needed text, the why text, the askable copy of both, and the leading language.
-        self.assertGreaterEqual(self.assert_quoted(text, MARKER), 5)
+        # The needed text, the why text and the leading language.
+        self.assertGreaterEqual(self.assert_quoted(text, MARKER), 3)
         self.assert_quoted(text, "but has no reference")
         error, text = w.call(2, RUN, {"run_id": run_id})
         self.assertFalse(error, text)
@@ -685,6 +686,8 @@ class TestCodeWrittenLines(unittest.TestCase):
             "Run id: " + run_id,
             "Checker pass 1: status ok; verdict sufficient; checker state satisfied.",
             "Gaps found in this pass: none.",
+            "The checker found the context sufficient, so nothing is to be asked of the user; "
+            "the next step is council_run.",
             "Checker passes used: 1 of 2.",
             ESTIMATE_LINE,
             FIGURES_LINE,
@@ -697,6 +700,8 @@ class TestCodeWrittenLines(unittest.TestCase):
             "Run id: " + run_id,
             "Checker pass 2: status ok; verdict sufficient; checker state satisfied.",
             "Gaps found in this pass: none.",
+            "The checker found the context sufficient, so nothing is to be asked of the user; "
+            "the next step is council_run.",
             "Checker passes used: 2 of 2.",
             ESTIMATE_LINE,
             FIGURES_LINE,

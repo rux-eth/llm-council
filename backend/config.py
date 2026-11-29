@@ -125,7 +125,7 @@ SETTINGS = (
     Setting("chairman_model", KIND_STRING),
     Setting("checker_model", KIND_STRING),
     Setting("reasoning_effort", KIND_STRING),
-    Setting("checker_max_passes", KIND_INTEGER, default=2, minimum=1, maximum=3),
+    Setting("checker_max_passes", KIND_INTEGER, default=4, minimum=1, maximum=6),
     # Confidence thresholds: shares of the answers, or of an answer's reviewers,
     # compared exactly. The high share may not be below the medium share.
     Setting("confidence_high_agreement", KIND_NUMBER, default=1.0, above=0.5, maximum=1.0),

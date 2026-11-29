@@ -179,7 +179,7 @@ class TestEstimate(unittest.TestCase):
                                   checker_model="lab-d/four", checker_max_passes=passes)
                 self.assertEqual(result.paid_calls, expected)
 
-    def test_shipped_defaults_make_twelve_calls(self):
+    def test_shipped_defaults_make_fourteen_calls(self):
         loaded = config.load_config({"HOME": "/home/example"})
         listed = [{"id": model_id, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
                   for model_id in config.configured_model_ids(loaded)]
@@ -193,14 +193,15 @@ class TestEstimate(unittest.TestCase):
             bytes_per_token=loaded.estimate_bytes_per_token)
         # 20000 / 4 = 5000 package tokens; output 1500 x 3 = 4500 (cap 8000).
         # Input tokens: answers 4x5000 = 20000; reviews 4x(5000 + 3x1500) = 38000;
-        # chairman 5000 + 4x1500 + 4x1500 = 17000; checker 2x5000 = 10000;
-        # second look 5000 + 4x1500 = 11000. Sum 96000 x 0.000001 = 0.096.
-        # Output 12 x 4500 = 54000 x 0.000002 = 0.108. Total 0.204.
-        # At the cap: 12 x 8000 = 96000 x 0.000002 = 0.192, plus 0.096 = 0.288.
+        # chairman 5000 + 4x1500 + 4x1500 = 17000; checker 4x5000 = 20000 at the
+        # default of four passes; second look 5000 + 4x1500 = 11000. Sum 106000
+        # x 0.000001 = 0.106. Output 14 x 4500 = 63000 x 0.000002 = 0.126.
+        # Total 0.232.
         self.assertTrue(result.ok, result.message)
-        self.assertEqual(result.paid_calls, 12)
-        self.assertEqual(result.total, Decimal("0.204"))
-        self.assertEqual(result.total_at_cap, Decimal("0.288"))
+        self.assertEqual(result.paid_calls, 14)
+        self.assertEqual(result.total, Decimal("0.232"))
+        # At the cap: 14 x 8000 = 112000 x 0.000002 = 0.224, plus 0.106 = 0.33.
+        self.assertEqual(result.total_at_cap, Decimal("0.33"))
 
     def test_expected_output_never_exceeds_the_cap(self):
         # 3000 x 3 = 9000 > 4000, so every call expects the 4000 cap.
@@ -749,8 +750,11 @@ class TestModuleShape(unittest.TestCase):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     self.assertIn(alias.name.split(".")[0], self.ALLOWED_IMPORTS)
+            elif isinstance(node, ast.ImportFrom) and node.level:
+                # The one plugin name: the client's test for a refusal that cost nothing.
+                self.assertEqual((node.level, node.module, [a.name for a in node.names]),
+                                 (1, "openrouter", ["refused_unpaid"]))
             elif isinstance(node, ast.ImportFrom):
-                self.assertEqual(node.level, 0, "costs.py imports no backend module")
                 self.assertIn(node.module.split(".")[0], self.ALLOWED_IMPORTS)
 
     def test_reads_no_setting_environment_or_clock_of_its_own(self):
@@ -886,10 +890,13 @@ class TestEstimateUnchanged(unittest.TestCase):
         est = default_estimate(prompt_overhead_bytes=dict(orchestrator.PROMPT_OVERHEAD_BYTES))
         self.assertTrue(est.ok, est.message)
         # Recorded at the shipped prompts before the call records gained their new
-        # fields. The overhead adds input only, so both figures move by the same
-        # 0.007884: 0.891 + 0.007884 and 1.493 + 0.007884.
-        self.assertEqual(est.total, Decimal("0.898884"))
-        self.assertEqual(est.total_at_cap, Decimal("1.500884"))
+        # fields: the overhead added input only, so both figures moved by the same
+        # 0.007884: 0.891 + 0.007884 and 1.493 + 0.007884. The checker's
+        # instructions are now 11 bytes shorter (1,431 to 1,420 bytes of overhead),
+        # so each pass reads ceil(3420 / 4) = 855 tokens instead of 858: 2 passes
+        # x 3 tokens x 2e-6 = 0.000012 less, 0.898872 and 1.500872.
+        self.assertEqual(est.total, Decimal("0.898872"))
+        self.assertEqual(est.total_at_cap, Decimal("1.500872"))
 
 
 if __name__ == "__main__":

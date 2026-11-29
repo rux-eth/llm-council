@@ -242,7 +242,7 @@ class TestModuleContract(Folder):
                     self.assertFalse(alias.name.startswith("backend"), alias.name)
                     self.assertNotIn(alias.name, ("config", "costs", "council", "checker",
                                                   "confidence"))
-        self.assertEqual(sorted(plugin), [("openrouter", ("REDACTION",)),
+        self.assertEqual(sorted(plugin), [("openrouter", ("REDACTION", "scrub_key_identifier")),
                                           ("package", ("SAVED_RUN_MARKER_KEY",))])
 
     def test_every_public_function_leaves_an_empty_home_untouched(self):

@@ -128,7 +128,14 @@ LINE_PASSES = "Checker passes used: {used} of {allowed}."
 LINE_GAPS = ("Gaps found in this pass: {count}. Each is quoted below with the number "
              "that council_check's dont_know uses.")
 LINE_NO_GAPS = "Gaps found in this pass: none."
-LINE_ASKABLE = "Gaps only the user can fill, from every pass so far: {count}; each is quoted below."
+LINE_SUFFICIENT = ("The checker found the context sufficient, so nothing is to be asked of "
+                   "the user; the next step is council_run.")
+LINE_OPEN = "Blocking gaps still open: {count}, the gaps numbered {numbers} above."
+LINE_OPEN_NONE = "Blocking gaps still open: none."
+LINE_NOTES = ("Notes, gaps that are not blocking and are never asked: {count}, the gaps "
+              "numbered {numbers} above.")
+LINE_DONT_KNOW = ("Gaps the user does not know, closed for the rest of the run: {count}; each "
+                  "is quoted below.")
 LINE_LEADING = "Leading language found in this pass: {count} entries, quoted below."
 LINE_ADJUSTMENTS = ("Source labels the plugin changed: {count}; each submitted label and "
                     "reason is quoted below.")
@@ -149,8 +156,7 @@ UNKNOWN_VALUE = "unknown"
 HEADING_ANSWER = "Answer:"
 HEADING_GAP = "Gap {number} ({where}; {blocking}), what is needed:"
 HEADING_GAP_WHY = "Gap {number}, why it matters:"
-HEADING_ASKABLE = "Gap the user can fill ({index}), what is needed:"
-HEADING_ASKABLE_WHY = "Gap the user can fill ({index}), why it matters:"
+HEADING_DONT_KNOW = "Gap the user does not know ({index}), what is needed:"
 HEADING_LEADING = "Leading language:"
 HEADING_ADJUSTMENT_LABEL = "Source {source}, submitted label:"
 HEADING_ADJUSTMENT_REASON = "Source {source}, why its label changed:"
@@ -334,7 +340,10 @@ def result_response(req_id, result):
 
 
 def text_result(text, is_error=False):
-    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+    """A tool result. OpenRouter's key identifier is scrubbed from every text
+    returned, older saved runs read by council_details included."""
+    return {"content": [{"type": "text", "text": openrouter.scrub_key_identifier(text)}],
+            "isError": is_error}
 
 
 # -- Wording a result --------------------------------------------------------
@@ -346,6 +355,12 @@ def _known(value, allowed):
 
 def _text(value):
     return value if isinstance(value, str) else json.dumps(value)
+
+
+def _numbers(values):
+    """Gap numbers as text; anything but a whole number is left out."""
+    return [str(value) for value in values
+            if isinstance(value, int) and not isinstance(value, bool)]
 
 
 def compose_outcome(outcome):
@@ -384,11 +399,20 @@ def compose_outcome(outcome):
                                      blocking=BLOCKING if gap.get("blocking") is True else NOT_BLOCKING),
                   gap.get("needed"))
             quote(HEADING_GAP_WHY.format(number=number), gap.get("why"))
-    if parts.get("askable"):
-        head.append(LINE_ASKABLE.format(count=len(parts["askable"])))
-        for index, gap in enumerate(parts["askable"], 1):
-            quote(HEADING_ASKABLE.format(index=index), gap.get("needed"))
-            quote(HEADING_ASKABLE_WHY.format(index=index), gap.get("why"))
+    if parts.get("pass_status") == checker.STATUS_OK \
+            and parts.get("verdict") == checker.VERDICT_SUFFICIENT:
+        head.append(LINE_SUFFICIENT)
+    if parts.get("verdict") == checker.VERDICT_INSUFFICIENT and "open" in parts:
+        numbers = _numbers(parts["open"])
+        head.append(LINE_OPEN.format(count=len(numbers), numbers=", ".join(numbers))
+                    if numbers else LINE_OPEN_NONE)
+    notes = _numbers(parts.get("notes") or [])
+    if notes:
+        head.append(LINE_NOTES.format(count=len(notes), numbers=", ".join(notes)))
+    if parts.get("dont_know"):
+        head.append(LINE_DONT_KNOW.format(count=len(parts["dont_know"])))
+        for index, gap in enumerate(parts["dont_know"], 1):
+            quote(HEADING_DONT_KNOW.format(index=index), gap.get("needed"))
     if parts.get("leading_language"):
         head.append(LINE_LEADING.format(count=len(parts["leading_language"])))
         for entry in parts["leading_language"]:

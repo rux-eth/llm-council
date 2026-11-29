@@ -46,7 +46,7 @@ EXPECTED_DEFAULTS = {
     "chairman_model": "~google/gemini-pro-latest",
     "checker_model": "~google/gemini-pro-latest",  # the preset's checker
     "reasoning_effort": None,  # karpathy sends none
-    "checker_max_passes": 2,
+    "checker_max_passes": 4,
     "confidence_high_agreement": 1.0,
     "confidence_medium_agreement": 0.75,
     "confidence_ranking_consensus": 0.6666,
@@ -77,7 +77,7 @@ OVERRIDES = {
     "council_models": ("lab-a/one,lab-b/two,lab-e/five", ("lab-a/one", "lab-b/two", "lab-e/five")),
     "chairman_model": ("lab-c/three", "lab-c/three"),
     "checker_model": ("lab-d/four", "lab-d/four"),
-    "checker_max_passes": ("3", 3),
+    "checker_max_passes": ("6", 6),
     "confidence_high_agreement": ("0.9", 0.9),
     "confidence_medium_agreement": ("0.6", 0.6),
     "confidence_ranking_consensus": ("1", 1.0),
@@ -284,7 +284,7 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             chairman_model="${user_config.chairman_model}",
             checker_model="${user_config.checker_model}",
             reasoning_effort="${user_config.reasoning_effort}",
-            checker_max_passes="2", staleness_days="30",
+            checker_max_passes="4", staleness_days="30",
             per_run_limit_usd="${user_config.per_run_limit_usd}",
             confidence_high_agreement="1", confidence_medium_agreement="0.75",
             confidence_ranking_consensus="0.6666", confidence_ranking_min_voters="2",
@@ -361,7 +361,7 @@ class TestInvalidValues(unittest.TestCase):
             ("per_run_limit_usd", {"per_run_limit_usd": "0"}),
             ("monthly_limit_usd", {"monthly_limit_usd": "-0.5"}),
             ("monthly_limit_usd", {"monthly_limit_usd": "nan"}),
-            ("checker_max_passes", {"checker_max_passes": "4"}),
+            ("checker_max_passes", {"checker_max_passes": "7"}),
             ("checker_max_passes", {"checker_max_passes": "0"}),
             ("checker_max_passes", {"checker_max_passes": "2.5"}),
             ("staleness_days", {"staleness_days": "-1"}),
@@ -415,10 +415,10 @@ class TestInvalidValues(unittest.TestCase):
         )
 
     def test_messages_say_what_to_do(self):
-        error = self.assert_refused("checker_max_passes", checker_max_passes="4")
+        error = self.assert_refused("checker_max_passes", checker_max_passes="7")
         text = str(error)
         self.assertIn("1", text)
-        self.assertIn("3", text)
+        self.assertIn("6", text)
         self.assertIn("settings", text)
 
     def test_messages_do_not_echo_values(self):
@@ -536,8 +536,8 @@ class TestManifestAgreement(unittest.TestCase):
         for key in ("council_models", "chairman_model", "checker_model", "reasoning_effort",
                     "per_run_limit_usd"):
             self.assertNotIn("default", options[key])
-        self.assertEqual(options["checker_max_passes"]["default"], 2)
-        self.assertEqual(options["checker_max_passes"]["max"], 3)
+        self.assertEqual(options["checker_max_passes"]["default"], 4)
+        self.assertEqual(options["checker_max_passes"]["max"], 6)
         self.assertEqual(options["confidence_high_agreement"]["default"], 1.0)
         self.assertEqual(options["confidence_medium_agreement"]["default"], 0.75)
         self.assertEqual(options["confidence_ranking_consensus"]["default"], 0.6666)

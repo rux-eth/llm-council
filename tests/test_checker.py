@@ -47,8 +47,7 @@ RENDERING = (
 )
 
 STATE_KEYS = {
-    "passes", "passes_used", "pass_limit", "marked", "user_question_offered",
-    "askable", "unresolved", "status", "second_look",
+    "passes", "passes_used", "pass_limit", "marked", "unresolved", "status", "second_look",
 }
 RECORD_KEYS = {
     "pass", "model", "status", "reason", "verdict", "stated_verdict", "gaps",
@@ -159,7 +158,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(record["leading_language"], [])
         self.assertEqual(state["status"], "satisfied")
         self.assertEqual(state["unresolved"], [])
-        self.assertEqual(state["askable"], [])
+        self.assertEqual(checker.pass_summary(state)["open"], [])
         self.assertEqual(state["passes_used"], 1)
         self.assertEqual(fake.count("chat"), 1)
 
@@ -592,41 +591,38 @@ class StopAskingTests(unittest.TestCase):
         self.assertEqual(state["status"], "unresolved")
         self.assertEqual(state["marked"], [with_pass(a, 1, 1)])
 
-    def test_marked_item_is_not_offered_again(self):
+    def test_marked_item_is_not_open_again(self):
         a, c = gap("fact A", "user", True), gap("fact C", "user", False)
         fake = fo.FakeOpenRouter().script_chat(
             MODEL, reply("insufficient", [a, c]), reply("insufficient", [a]))
         state = do_pass(fake, limit=2)
-        self.assertEqual(state["askable"], [with_pass(a, 1, 1), with_pass(c, 1, 2)])
-        self.assertTrue(state["user_question_offered"])
+        self.assertEqual(checker.pass_summary(state)["open"], [1])
+        self.assertEqual(checker.pass_summary(state)["notes"], [2])
         state = do_pass(fake, state, dont_know=[1], limit=2)
-        self.assertEqual(state["askable"], [])
-        # Rule 1 with no matching of wording: the restated gap and the mark both stand.
-        self.assertEqual(state["unresolved"], [
-            unresolved_item(a, 2, 1, False), unresolved_item(a, 1, 1, True)])
+        self.assertEqual(checker.pass_summary(state)["open"], [])
+        # The restated gap has the marked gap's needed text, so the mark stands alone.
+        self.assertEqual(state["unresolved"], [unresolved_item(a, 1, 1, True)])
 
-    def test_user_gaps_offered_only_in_the_first_pass_that_has_any(self):
+    def test_user_gaps_are_open_in_every_pass_that_reports_them(self):
         b, d, e = gap("fact B", "file"), gap("fact D", "user"), gap("fact E", "user")
         fake = fo.FakeOpenRouter().script_chat(
             MODEL, reply("insufficient", [b]), reply("insufficient", [d]),
             reply("insufficient", [e]))
         state = do_pass(fake, limit=3)
-        self.assertEqual(state["askable"], [])
-        self.assertFalse(state["user_question_offered"])
+        self.assertEqual(checker.pass_summary(state)["open"], [1])
         state = do_pass(fake, state, limit=3)
-        self.assertEqual(state["askable"], [with_pass(d, 2, 1)])
-        self.assertTrue(state["user_question_offered"])
+        self.assertEqual(checker.pass_summary(state)["open"], [1])
         state = do_pass(fake, state, limit=3)
-        self.assertEqual(state["askable"], [])
+        self.assertEqual(checker.pass_summary(state)["open"], [1])
         self.assertEqual(state["unresolved"], [unresolved_item(e, 3, 1)])
 
-    def test_failed_pass_does_not_use_up_the_offer(self):
+    def test_failed_pass_has_no_open_gaps(self):
         d = gap("fact D", "user")
         fake = fo.FakeOpenRouter().script_chat(MODEL, fo.timeout(), reply("insufficient", [d]))
         state = do_pass(fake, limit=2)
-        self.assertFalse(state["user_question_offered"])
+        self.assertNotIn("open", checker.pass_summary(state))
         state = do_pass(fake, state, limit=2)
-        self.assertEqual(state["askable"], [with_pass(d, 2, 1)])
+        self.assertEqual(checker.pass_summary(state)["open"], [1])
 
     def test_marked_non_blocking_gap_is_recorded_but_not_unresolved(self):
         c = gap("fact C", "user", False)
@@ -666,14 +662,16 @@ class StopAskingTests(unittest.TestCase):
             do_pass(fake, state, dont_know=[1], limit=2)
         self.assertEqual(fake.count("chat"), 1)
 
-    def test_later_pass_prompt_carries_neither_marks_nor_earlier_gaps(self):
+    def test_later_pass_prompt_carries_marks_but_no_other_earlier_gap(self):
         marker = "EARLIER-GAP-MARKER-1234"
+        other = "EARLIER-GAP-MARKER-5678"
         fake = fo.FakeOpenRouter().script_chat(
-            MODEL, reply("insufficient", [gap(marker)]), reply("sufficient"))
+            MODEL, reply("insufficient", [gap(marker), gap(other)]), reply("sufficient"))
         state = do_pass(fake, limit=2)
         do_pass(fake, state, dont_know=[1], limit=2, rendering=RENDERING + "\n- > Added fact.")
         first, second = fake.requests_of("chat")
-        self.assertNotIn(marker, second.body.decode("utf-8"))
+        self.assertIn("\n> " + marker, second.json["messages"][1]["content"])
+        self.assertNotIn(other, second.body.decode("utf-8"))
         self.assertEqual(first.json["messages"][0], second.json["messages"][0])
 
 
@@ -1067,7 +1065,6 @@ class DamagedStateTests(unittest.TestCase):
         state = do_pass(fake, state, dont_know=[1], limit=3)
         self.assertEqual(state["passes_used"], 2)
         self.assertEqual(state["marked"], [with_pass(a, 1, 1)])
-        self.assertTrue(state["user_question_offered"])
         return state
 
     def assert_refused(self, state, scripted=None):
@@ -1117,8 +1114,7 @@ class DamagedStateTests(unittest.TestCase):
             ("mark blocking not a bool", [(("marked", 0, "blocking"), "yes")]),
             ("mark without needed", [(("marked", 0, "needed"), DELETE)]),
             ("mark where unknown", [(("marked", 0, "where"), "web")]),
-            ("user flag not a bool", [(("user_question_offered",), "yes")]),
-            ("askable not a list", [(("askable",), None)]),
+            ("unresolved not a list", [(("unresolved",), None)]),
             ("status unknown", [(("status",), "done")]),
             ("pass limit as text", [(("pass_limit",), "3")]),
             ("pass limit zero", [(("pass_limit",), 0)]),

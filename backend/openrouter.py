@@ -40,6 +40,7 @@ import http.client
 import json
 import math
 import os
+import re
 import socket
 import ssl
 import threading
@@ -118,6 +119,33 @@ IDENTITY_ENCODING = "identity"
 TLS_MINIMUM_VERSION = ssl.TLSVersion.TLSv1_2
 # What the API key is replaced with wherever it would appear in a result.
 REDACTION = "[redacted]"
+# OpenRouter's error texts can carry a link to the key's settings page, whose
+# last part is the key's identifier: 64 hex characters after "/keys/". The
+# hex is replaced with REDACTION wherever text is kept or returned; an
+# ordinary URL and hex text not after "/keys/" are left as they are.
+KEY_IDENTIFIER_PATTERN = re.compile(r"(/keys/)[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
+# Characters an identifier can add after a cut point: "/keys/" and the hex.
+KEY_IDENTIFIER_CHARS = len("/keys/") + 64
+
+# -- Refusals for credit or a spent limit ------------------------------------
+# OpenRouter's own vocabulary (status codes and `error.metadata.limit_source`
+# values from its documentation), not configurable behaviour. A refusal is
+# identified by its HTTP status and `limit_source` only, never by its text.
+LIMIT_SOURCE_FIELD = "limit_source"
+CAUSE_CREDITS = "credits"
+CAUSE_KEY_LIMIT = "key_limit"
+CAUSE_BUDGET = "budget"
+# The refusals that stop a run: another call cannot be paid for either.
+LIMIT_REFUSALS = {
+    (402, "openrouter_credits"): CAUSE_CREDITS,
+    (402, "openrouter_key_limit"): CAUSE_KEY_LIMIT,
+    (403, "openrouter_key_limit"): CAUSE_KEY_LIMIT,
+    (403, "openrouter_guardrail_budget"): CAUSE_BUDGET,
+    (403, "openrouter_workspace_budget"): CAUSE_BUDGET,
+}
+# The refusals made before a request reaches a model, so they cost nothing:
+# the five above and the temporary in-flight refusal, which does not stop a run.
+UNPAID_REFUSALS = frozenset(LIMIT_REFUSALS) | {(402, "openrouter_in_flight_budget")}
 
 # -- Failure kinds ---------------------------------------------------------
 KIND_HTTP_STATUS = "http_status"
@@ -467,19 +495,21 @@ def _tls_failure(exc):
 
 
 def _excerpt(body, secret):
-    """The first BODY_EXCERPT_CHARS characters of a body, with the key redacted.
+    """The first BODY_EXCERPT_CHARS characters of a body, with the key and the
+    key identifier redacted.
 
-    The key is redacted before the cut, so no part of it can remain at the
-    edge. The bytes decoded are extended by the key's length, so a key that
-    starts inside the excerpt is decoded whole before it is redacted.
+    Both are redacted before the cut, so no part of either can remain at the
+    edge. The bytes decoded are extended by the key's length and by an
+    identifier's, so one that starts inside the excerpt is decoded whole
+    before it is redacted.
     """
-    window = BODY_EXCERPT_CHARS * EXCERPT_BYTES_PER_CHAR
+    window = BODY_EXCERPT_CHARS * EXCERPT_BYTES_PER_CHAR + KEY_IDENTIFIER_CHARS
     if secret:
         window += len(secret.encode(BODY_ENCODING))
     text = body[:window].decode(BODY_ENCODING, "replace")
     if secret:
         text = text.replace(secret, REDACTION)
-    return text[:BODY_EXCERPT_CHARS]
+    return scrub_key_identifier(text)[:BODY_EXCERPT_CHARS]
 
 
 # What _parse_json gives for JSON nested too deeply for the json module.
@@ -681,7 +711,52 @@ def _models_from_response(response):
     return ModelListResult(ok=True, models=entries, failure=None)
 
 
+# -- Refusals ----------------------------------------------------------------
+
+
+def _refusal_pair(failure):
+    """(HTTP status, limit_source) of an HTTP refusal, or None. Takes a
+    Failure or its dict form and reads nothing but the kind, the status and
+    the metadata's limit_source; never the message text."""
+    if isinstance(failure, Failure):
+        kind, status, metadata = failure.kind, failure.http_status, failure.error_metadata
+    elif isinstance(failure, collections.abc.Mapping):
+        kind = failure.get("kind")
+        status = failure.get("http_status")
+        metadata = failure.get("error_metadata")
+    else:
+        return None
+    if kind != KIND_HTTP_STATUS or isinstance(status, bool) or not isinstance(status, int):
+        return None
+    if not isinstance(metadata, collections.abc.Mapping):
+        return None
+    source = metadata.get(LIMIT_SOURCE_FIELD)
+    if not isinstance(source, str):
+        return None
+    return status, source
+
+
+def limit_refusal(failure):
+    """The cause (one of CAUSE_CREDITS, CAUSE_KEY_LIMIT, CAUSE_BUDGET) of a
+    refusal that stops a run, or None."""
+    pair = _refusal_pair(failure)
+    return None if pair is None else LIMIT_REFUSALS.get(pair)
+
+
+def refused_unpaid(failure):
+    """Whether OpenRouter refused the call before it reached a model."""
+    return _refusal_pair(failure) in UNPAID_REFUSALS
+
+
 # -- Secret scrubbing ------------------------------------------------------
+
+
+def scrub_key_identifier(text):
+    """`text` with every key identifier after "/keys/" replaced by REDACTION."""
+    if not isinstance(text, str):
+        return text
+    return KEY_IDENTIFIER_PATTERN.sub(lambda match: match.group(1) + REDACTION, text)
+
 
 
 def _parts(node):
@@ -714,7 +789,8 @@ def _assemble(node, parts, dataclass_as_dict):
 
 
 def _rebuild(value, secret, dataclass_as_dict):
-    """A copy of `value` with `secret` replaced in every string.
+    """A copy of `value` with `secret` replaced in every string, and the key
+    identifier scrubbed from every string whatever the secret.
 
     Dicts (keys included), lists and tuples are copied; a dataclass instance
     is copied with `dataclasses.replace`, or becomes a dict of its fields when
@@ -732,7 +808,8 @@ def _rebuild(value, secret, dataclass_as_dict):
             done.append(_assemble(node, parts, dataclass_as_dict))
             continue
         if isinstance(node, str):
-            done.append(node.replace(secret, REDACTION) if secret else node)
+            text = node.replace(secret, REDACTION) if secret else node
+            done.append(scrub_key_identifier(text))
             continue
         parts = _parts(node)
         if parts is None:

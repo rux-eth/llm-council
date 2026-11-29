@@ -104,6 +104,26 @@ RUN_NO_ANSWER_MESSAGE = (
     "with this result and in the saved run. The run is used up; start a new run to try "
     "again."
 )
+CREDIT_STOP_MESSAGE = (
+    "OpenRouter refused a call because the account's credit cannot cover it, so the run was "
+    "stopped and no further call was sent; add credits to the OpenRouter account or lower "
+    "max_output_tokens in the plugin's settings for llm-council, then start a new run."
+)
+KEY_LIMIT_STOP_MESSAGE = (
+    "OpenRouter refused a call because the API key's credit limit is used up, so the run was "
+    "stopped and no further call was sent; raise the key's limit on OpenRouter or wait for it "
+    "to reset, then start a new run."
+)
+BUDGET_STOP_MESSAGE = (
+    "OpenRouter refused a call because a budget set on OpenRouter is used up, so the run was "
+    "stopped and no further call was sent; raise that budget or wait for it to reset, then "
+    "start a new run."
+)
+RUN_STOPPED_MESSAGE = (
+    "This run was stopped because OpenRouter refused a call for lack of credit or a spent "
+    "limit, so it cannot be checked or run again. Start a new run once the credit or the "
+    "limit allows."
+)
 CONDITIONAL_ANSWER_NOTE = (
     "Some gaps in the context were still open when the council ran, so this answer is "
     "conditional on the assumptions it states."
@@ -153,6 +173,15 @@ STOP_CHECK_STAGES = (council.STAGE_ANSWERS, council.STAGE_REVIEWS)
 
 STOP_DEADLINE = "deadline"
 STOP_CANCEL = "cancel"
+# A refusal for credit or a spent limit stops the run on any stage's record,
+# the chairman's included: the next call could not be paid for either.
+STOP_CREDIT = "credit"
+# The sentence for each cause the client names.
+CREDIT_STOP_SENTENCES = {
+    openrouter.CAUSE_CREDITS: CREDIT_STOP_MESSAGE,
+    openrouter.CAUSE_KEY_LIMIT: KEY_LIMIT_STOP_MESSAGE,
+    openrouter.CAUSE_BUDGET: BUDGET_STOP_MESSAGE,
+}
 
 
 def _literal_bytes(*templates):
@@ -217,6 +246,8 @@ class _Run:
     last_pass_failed: bool
     executed: bool = False
     used_up: bool = False
+    # The cause of a credit or limit refusal that stopped the run, or None.
+    stopped: Any = None
 
 
 class _Call(object):
@@ -386,7 +417,8 @@ class Orchestrator(object):
         self._ledger(cfg, call, record, estimate, costs.CALL_CHECKER_PASS, cfg.checker_model)
         run = _Run(session_id=session_id, package=pkg, checker_state=state, estimate=estimate,
                    models=ids.models, pass_limit=pass_limit, paid_records=(record,),
-                   last_pass_failed=_pass_failed(record))
+                   last_pass_failed=_pass_failed(record),
+                   stopped=openrouter.limit_refusal(record.get("failure")))
         self._runs[run_id] = run
         call.run_id = run_id
         self._save(cfg, call, run_id, storage.PHASE_CHECKER, run)
@@ -401,6 +433,8 @@ class Orchestrator(object):
         run = self._runs.get(run_id)
         if run is None:
             return _refused(RUN_NOT_HELD_MESSAGE)
+        if run.stopped is not None:
+            return _refused(RUN_STOPPED_MESSAGE)
         if run.used_up or run.executed:
             return _refused(RUN_USED_UP_MESSAGE)
         state = run.checker_state
@@ -437,7 +471,8 @@ class Orchestrator(object):
         self._ledger(cfg, call, record, estimate, costs.CALL_CHECKER_PASS, cfg.checker_model)
         run = dataclasses.replace(run, package=pkg, checker_state=new_state, estimate=estimate,
                                   paid_records=run.paid_records + (record,),
-                                  last_pass_failed=_pass_failed(record))
+                                  last_pass_failed=_pass_failed(record),
+                                  stopped=openrouter.limit_refusal(record.get("failure")))
         self._runs[run_id] = run
         call.run_id = run_id
         self._save(cfg, call, run_id, storage.PHASE_CHECKER, run)
@@ -482,6 +517,8 @@ class Orchestrator(object):
         run = self._runs.get(run_id)
         if run is None:
             return _refused(RUN_NOT_HELD_MESSAGE)
+        if run.stopped is not None:
+            return _refused(RUN_STOPPED_MESSAGE)
         if run.used_up or run.executed:
             return _refused(RUN_USED_UP_MESSAGE)
         limits = self._limits(cfg, run.estimate)
@@ -533,6 +570,9 @@ class Orchestrator(object):
             return call.outcome(OUTCOME_ERROR, (_fault_sentence(type(exc).__name__, True),),
                                 parts)
 
+        if live.stop == STOP_CREDIT:
+            # The saved stop reason is the sentence the user gets.
+            record["stop_reason"] = CREDIT_STOP_SENTENCES[live.stop_cause]
         rating = None
         try:
             rating = confidence.compute_confidence(
@@ -574,7 +614,8 @@ class Orchestrator(object):
         except Exception as exc:
             call.add(STEP_FAULT_MESSAGE.format(step=STEP_CALL_RECORD,
                                                error_type=type(exc).__name__))
-        if record.get("stage") in STOP_CHECK_STAGES:
+        self._note_credit_stop(live, record)
+        if live.stop == STOP_CREDIT or record.get("stage") in STOP_CHECK_STAGES:
             self._check_stop(call, live)
 
     def _on_stage1_answers(self, cfg, call, live, run_id, answers):
@@ -606,8 +647,18 @@ class Orchestrator(object):
             except Exception as exc:
                 call.add(STEP_FAULT_MESSAGE.format(step=STEP_SECOND_LOOK,
                                                    error_type=type(exc).__name__))
-        # A deadline passed during the second look starts no stage 2 call.
+        if result is not None:
+            self._note_credit_stop(live, result)
+        # A deadline passed, or a credit refusal, during the second look starts
+        # no stage 2 call.
         self._check_stop(call, live)
+
+    @staticmethod
+    def _note_credit_stop(live, record):
+        cause = openrouter.limit_refusal(record.get("failure"))
+        if cause is not None and live.stop is None:
+            live.stop = STOP_CREDIT
+            live.stop_cause = cause
 
     def _check_stop(self, call, live):
         if live.stop is None:
@@ -700,6 +751,7 @@ class Orchestrator(object):
 
     def _pass_outcome(self, call, run_id, run, record):
         state = run.checker_state
+        summary = checker.pass_summary(state)
         total = costs.run_total(run.paid_records)
         estimate = run.estimate.as_dict()
         parts = {
@@ -710,7 +762,8 @@ class Orchestrator(object):
             "verdict": record["verdict"],
             "gaps": [dict(gap, number=number) for number, gap in enumerate(record["gaps"], 1)],
             "leading_language": list(record["leading_language"]),
-            "askable": [dict(gap) for gap in state["askable"]],
+            "notes": summary["notes"],
+            "dont_know": summary["dont_know"],
             "passes_used": state["passes_used"],
             "passes_allowed": run.pass_limit,
             "adjustments": [dataclasses.asdict(item) for item in run.package.adjustments],
@@ -718,8 +771,14 @@ class Orchestrator(object):
                          "message": estimate["message"]},
             "cost": total.message,
         }
+        if "open" in summary:
+            parts["open"] = summary["open"]
         if call.saved_path is not None:
             parts["saved_path"] = call.saved_path
+        if run.stopped is not None:
+            stopped = {key: parts[key] for key in ("run_id", "cost", "saved_path") if key in parts}
+            stopped["pass_reason"] = record["reason"]
+            return call.outcome(OUTCOME_ERROR, (CREDIT_STOP_SENTENCES[run.stopped],), stopped)
         first = []
         if _pass_failed(record):
             first.append(PASS_FAILED_MESSAGE)
@@ -744,7 +803,9 @@ class Orchestrator(object):
             first = [CONDITIONAL_ANSWER_NOTE] if record["unresolved_gaps"] else []
             return call.outcome(OUTCOME_RESULT, first, parts)
         parts["stop_reason"] = record["stop_reason"]
-        if live.stop == STOP_DEADLINE:
+        if live.stop == STOP_CREDIT:
+            first = CREDIT_STOP_SENTENCES[live.stop_cause]
+        elif live.stop == STOP_DEADLINE:
             first = DEADLINE_STOP_MESSAGE.format(
                 seconds=_plain_number(cfg.run_deadline_seconds), done=call.done,
                 total=call.total)
@@ -765,3 +826,4 @@ class _Live(object):
         self.council_records = []
         self.extra_records = []
         self.stop = None
+        self.stop_cause = None

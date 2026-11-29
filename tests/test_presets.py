@@ -71,7 +71,7 @@ GOVERNED = ("council_models", "chairman_model", "checker_model", "reasoning_effo
             "per_run_limit_usd")
 # Settings no preset governs, with their defaults, by hand.
 NOT_GOVERNED = {"estimate_reasoning_multiplier": 3.0, "max_output_tokens": 8000,
-                "monthly_limit_usd": 20.0, "checker_max_passes": 2}
+                "monthly_limit_usd": 20.0, "checker_max_passes": 4}
 
 # List prices of the 11 ids in US dollars per token (prompt, completion).
 PRICES = {
