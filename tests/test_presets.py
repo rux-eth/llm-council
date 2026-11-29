@@ -458,6 +458,16 @@ class TestEffortCheck(ot.Base):
                                              reasoning_effort="minimal")
         self.assertIn("setting reasoning_effort", text)
 
+    def test_levels_are_compared_exactly(self):
+        # A list that spells the level in other letter case does not support it.
+        member = "x-ai/grok-4.3"
+        self.assert_refused_by_effort(
+            price_list(reasoning={member: {"supported_efforts": ["LOW", "Low", "medium", "high"]}}),
+            member)
+        # A level set by hand in other letter case is not the listed level.
+        self.assert_refused_by_effort(price_list(), "~openai/gpt-astra-latest",
+                                      preset="karpathy", level="High", reasoning_effort="High")
+
     def test_no_effort_needs_no_reasoning_entries(self):
         plain = [{"id": i, "pricing": {"prompt": p, "completion": c}} for i, (p, c) in PRICES.items()]
         self.assertTrue(config.check_reasoning_effort(load(), plain).ok)
@@ -550,6 +560,18 @@ class TestServedModelAndReasoningTokens(unittest.TestCase):
         self.assertIsNone(failed.served_model)
         self.assertIsNone(failed.reasoning_tokens)
 
+    def test_a_failed_call_with_a_body_keeps_both_values(self):
+        # Reasoning can use up the whole output cap: a 200 reply with empty
+        # content still says which model served it and what it billed.
+        usage = {"completion_tokens": 8000, "completion_tokens_details": {"reasoning_tokens": 8000}}
+        result = self.result(fake_or.chat_reply("", finish_reason="length", usage=usage,
+                                                model="lab-a/one-v2"))
+        self.assertIs(result.ok, False)
+        self.assertEqual(result.failure.kind, openrouter.KIND_EMPTY_CONTENT)
+        self.assertEqual(result.served_model, "lab-a/one-v2")
+        self.assertEqual(result.reasoning_tokens, 8000)
+        self.assertEqual(result.model, "lab-a/one")
+
     def test_reasoning_tokens_come_from_completion_details_only(self):
         usage = {"prompt_tokens": 3, "completion_tokens": 40, "reasoning_tokens": 11,
                  "output_tokens_details": {"reasoning_tokens": 22},
@@ -611,6 +633,20 @@ class TestRecords(ot.Base):
             self.assertIn(line["model"], configured)
             self.assertIs(line["estimated"], True)
             self.assertEqual(decimal.Decimal(str(line["cost"])), decimal.Decimal("0.0045"))
+
+    def test_a_member_with_an_empty_answer_keeps_both_values_in_its_record(self):
+        h = PresetHarness(self, "karpathy", entries=price_list(prompt="0", completion="0.000001"))
+        h.serve_with(served_and_reasoning)
+        empty_member = "~x-ai/grok-latest"
+        h.responder.fail[("answer", empty_member)] = fake_or.chat_reply("", finish_reason="length")
+        run_id, outcome = self.full_run(h, checks=1)
+        self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
+        records = [r for r in h.saved(run_id)["council"]["calls"]
+                   if r["model"] == empty_member and r["stage"] == 1]
+        self.assertEqual(len(records), 1)
+        self.assertIs(records[0]["ok"], False)
+        self.assertEqual(records[0]["served_model"], "served/~x-ai/grok-latest")
+        self.assertEqual(records[0]["reasoning_tokens"], 7)
 
     def test_a_second_look_that_did_not_run_has_both_keys_empty(self):
         result = checker.second_look(
