@@ -57,7 +57,7 @@ CUT_NOTE = "A '[…]' inside a source marks a place where text was cut from it."
 
 LEADING_SOURCE_LINE = ("A flagged phrase inside a source's text is never reworded: move it to that "
                        "source's cut, put any position in stance_record and restate any fact it "
-                       "holds in facts.")
+                       "holds in facts. A held-back source stays whole until the user confirms it.")
 
 
 def refusal_sentence(field, path, start):
@@ -217,14 +217,45 @@ class TestTheComparison(Base):
         plain = self.write("plain.md", "It's fast, really.")
         self.validate(self.raw("It\u2019s fast", path=plain))
 
-    def test_markdown_marks_are_not_counted(self):
-        path = self.write("notes.md", "# Notes\n\n- **20 users** on `one` server\n> a quoted line\n"
-                                      "1. first step\n")
-        for content in ("Notes 20 users on one server a quoted line first step",
-                        "> 20 users on one server",
-                        "- **20 users**"):
+    def test_markdown_marks_count_as_written(self):
+        path = self.write("notes.md", "# Notes\n\n- **20 users** on `one` server\nx = 2**10\n"
+                                      "-    timeout = 5\n+    timeout = 50\n")
+        for content in ("- **20 users** on `one` server", "**20 users** on `one` server",
+                        "x = 2**10"):
+            with self.subTest(kept=content):
+                self.validate(self.raw(content, path=path))
+        for content in ("20 users on one server", "x = 210",
+                        "+    timeout = 5\n-    timeout = 50"):
+            with self.subTest(refused=content):
+                error = self.refused(self.raw(content, path=path))
+                self.assertEqual(error.fields, ("sources[0].content",))
+
+    def test_a_part_may_not_end_or_start_inside_a_joined_word_or_number(self):
+        cases = (("It costs $1,000 a month.", "It costs $1"),
+                 ("The ratio is 13.5 today.", "The ratio is 13"),
+                 ("The ratio is 13.5 today.", "[…] 5 today."),
+                 ("The vendor is non-compliant with GDPR.", "compliant with GDPR."),
+                 ("You can't use it in production.", "You can […] use it in production."),
+                 ("The change was -5 points.", "[…] 5 points."))
+        for text, content in cases:
+            with self.subTest(content=content):
+                path = self.write("joined.md", text)
+                error = self.refused(self.raw(content, path=path))
+                self.assertEqual(error.fields, ("sources[0].content",))
+
+    def test_whole_joined_words_and_numbers_pass(self):
+        path = self.write("joined.md", "It costs $1,000 a month, not 13.5. You can't skip it.")
+        for content in ("It costs $1,000 a month", "[…] not 13.5.", "You can't skip it."):
             with self.subTest(content=content):
                 self.validate(self.raw(content, path=path))
+
+    def test_compatibility_forms_are_not_folded(self):
+        for text, content in (("We serve 10\u2075 requests a day.", "We serve 105 requests a day."),
+                              ("The area is x\u00b2 metres.", "The area is x2 metres.")):
+            with self.subTest(content=content):
+                path = self.write("sup.md", text)
+                error = self.refused(self.raw(content, path=path))
+                self.assertEqual(error.fields, ("sources[0].content",))
 
     def test_a_composed_excerpt_matches_a_decomposed_file(self):
         # U+0065 U+0301 in the file; U+00E9 in the excerpt.

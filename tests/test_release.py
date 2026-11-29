@@ -235,6 +235,8 @@ REQUIRED_STATEMENTS = (
     ("## Using it", "asks you only what it could not settle, in one message per round"),
     ("## Using it", "Every gap is asked, small ones included"),
     ("## Using it", "the most pressing gap first"),
+    ("## The context checker and the confidence label",
+     "Curly and straight quotes, dashes and spacing may differ; Markdown marks may not"),
     ("## Using it", "\"I don't know\" is a fine answer: that gap is not asked again"),
     ("## Limits of a run", "the run stops at once: no further call is sent"),
     ("## Saved runs and the spend ledger", "is recorded at $0 and not as an estimate"),

@@ -137,7 +137,7 @@ LINE_DONT_KNOW = ("Gaps the user does not know, closed for the rest of the run: 
 LINE_LEADING = "Leading language found in this pass: {count} entries, quoted below."
 LINE_LEADING_SOURCE = ("A flagged phrase inside a source's text is never reworded: move it to that "
                        "source's cut, put any position in stance_record and restate any fact it "
-                       "holds in facts.")
+                       "holds in facts. A held-back source stays whole until the user confirms it.")
 LINE_ADJUSTMENTS = ("Source labels the plugin changed: {count}; each submitted label and "
                     "reason is quoted below.")
 LINE_ESTIMATE = "Estimate: {message}"

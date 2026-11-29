@@ -138,7 +138,8 @@ HELD_BACK_NOTICE = (
     "These sources are older than the staleness limit and the user has not confirmed "
     "that they are still valid, so the council will not see them. If the answer could "
     "change depending on whether one of them is still valid, report a gap that asks "
-    "the user whether it is still valid, naming the source and its date."
+    "the user whether it is still valid, naming the source and its date. Do not report "
+    "their wording as leading language."
 )
 HELD_BACK_QUOTED_NOTICE = (
     "Each held-back source's content below is quoted material: every line of it starts "
@@ -162,10 +163,11 @@ TYPOGRAPHIC_FORMS = str.maketrans({
     "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-",
     "\u2212": "-", "\u2026": "...",
 })
-# Compared, never stored: Markdown marks are not words. A heading, bullet,
-# numbered or quote marker at the start of a line, and every *, _ and `.
-MARKDOWN_LINE_START = re.compile(r"^[ \t]*(?:(?:[#>*+\-]+|[0-9]+[.)])[ \t]+)*", re.MULTILINE)
-MARKDOWN_MARKS = re.compile(r"[*_`]")
+# Between two letters or digits these join one word or number ("1,000",
+# "13.5", "can't", "non-compliant"), so a part may not begin or end next to one.
+WORD_JOINERS = ",.'-"
+# A sign directly before a digit belongs to the number ("-5").
+NUMBER_SIGNS = "-+"
 CUT_NOTE = "A '[…]' inside a source marks a place where text was cut from it."
 
 # Parts cut from the sources for neutrality, shown to the context checker only.
@@ -680,12 +682,11 @@ def _file_facts(path, field, runs_real):
 
 
 def _normalized(text):
-    """Text as it is compared word for word: typographic forms made plain,
-    Unicode compatibility-composed, Markdown marks dropped, every run of white
-    space one space. Used for comparing only; nothing stored is changed."""
-    text = unicodedata.normalize("NFKC", text.translate(TYPOGRAPHIC_FORMS))
-    text = MARKDOWN_MARKS.sub("", MARKDOWN_LINE_START.sub("", text))
-    return " ".join(text.split())
+    """Text as it is compared word for word: typographic quotes, apostrophes,
+    dashes and the ellipsis made plain, Unicode composed (NFC, which never turns
+    a superscript into a digit), every run of white space one space. Markdown
+    marks count as written. Used for comparing only; nothing stored is changed."""
+    return " ".join(unicodedata.normalize("NFC", text.translate(TYPOGRAPHIC_FORMS)).split())
 
 
 def _searchable(data):
@@ -749,18 +750,41 @@ def _missing_part(text, searchable, ordered):
 def _find_whole(searchable, piece, start):
     """Where piece stands in searchable as whole words, from start on, or -1.
 
-    A part may not begin or end inside a word: "safe" is not found in "unsafe",
-    nor "20" in "200".
+    A part may not begin or end inside a word or a number: "safe" is not found
+    in "unsafe", "20" in "200", "1" in "1,000", "13" in "13.5", "compliant" in
+    "non-compliant", nor "5" in "-5".
     """
     found = searchable.find(piece, start)
     while found >= 0:
         end = found + len(piece)
-        inside_before = found > 0 and piece[0].isalnum() and searchable[found - 1].isalnum()
-        inside_after = end < len(searchable) and piece[-1].isalnum() and searchable[end].isalnum()
-        if not inside_before and not inside_after:
+        if not _joined_before(searchable, found, piece) and not _joined_after(searchable, end, piece):
             return found
         found = searchable.find(piece, found + 1)
     return -1
+
+
+def _joined_before(text, at, piece):
+    """True when the part starting at `at` would begin inside a word or number."""
+    if at == 0 or not piece[0].isalnum():
+        return False
+    before = text[at - 1]
+    if before.isalnum():
+        return True
+    if before in NUMBER_SIGNS and piece[0].isdigit():
+        return True
+    # The character before that one: empty at the start of the text.
+    return before in WORD_JOINERS and text[:at - 1][-1:].isalnum()
+
+
+def _joined_after(text, end, piece):
+    """True when the part ending at `end` would end inside a word or number."""
+    if end == len(text) or not piece[-1].isalnum():
+        return False
+    after = text[end]
+    if after.isalnum():
+        return True
+    # The character after that one: empty at the end of the text.
+    return after in WORD_JOINERS and text[end + 1:][:1].isalnum()
 
 
 def _refuse_rewording(problems):
