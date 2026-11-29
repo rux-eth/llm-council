@@ -163,6 +163,29 @@ class TestOpenGaps(ot.Base):
         self.assertEqual(checker.LIMIT_REACHED_MESSAGE, LIMIT_MESSAGE)
 
 
+class TestTheCouncilPrompt(unittest.TestCase):
+    def test_small_gaps_are_not_called_facts_that_change_the_answer(self):
+        from backend import council
+        self.assertTrue(council.CONDITIONAL_BLOCK.startswith(
+            "Some facts could not be obtained. They are listed below as quoted material "
+            "from the context check"))
+        self.assertTrue(council.CONDITIONAL_BLOCK.endswith(
+            "Answer conditionally: for each missing fact that would change the answer, state "
+            "the assumption you make, or give the answer for each case."))
+
+
+class TestSavedGaps(ot.Base):
+    def test_a_new_run_shows_no_blocking_line(self):
+        h = self.harness()
+        h.responder.checker_replies = [reply("insufficient", [gap("the budget")])]
+        run_id = h.start().parts["run_id"]
+        from backend import storage
+        text = storage.run_details(runs_dir=h.cfg.runs_dir, save_runs=True, run_id=run_id,
+                                   section="gaps", details_max_chars=100000)
+        self.assertIn("gap 1 needed", text)
+        self.assertNotIn("blocking", text)
+
+
 class TestTheLabel(unittest.TestCase):
     def test_an_open_gap_caps_the_label_at_medium(self):
         for status, conditional, reason in (("unresolved", False, "unresolved"),
@@ -188,6 +211,12 @@ class TestTheSkill(unittest.TestCase):
         self.assertIn("for every open gap, whatever its `where`", self.text)
         self.assertIn("only the gaps you could not settle, most pressing first", self.text)
         self.assertIn('"Gaps still open": the gaps for step 5.', self.text)
+
+    def test_a_flagged_phrase_inside_a_source_moves_to_its_cut(self):
+        self.assertIn("With a pass left, rewrite every flagged phrase outside a source; one "
+                      "inside a source moves to that source's `cut`.", self.text)
+        self.assertIn("step 7 if you changed the package, else step 8", self.text)
+        self.assertNotIn("step 7 if you rewrote a phrase", self.text)
 
     def test_inconclusive_is_only_the_chairmans_step(self):
         self.assertIn("- Inconclusive: no confidence can be given: the council's conflict was "

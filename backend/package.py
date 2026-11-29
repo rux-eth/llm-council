@@ -153,6 +153,19 @@ CUT_MARKERS = ("[…]", "[...]")
 CUT_MARKER_PATTERN = re.compile("|".join(re.escape(marker) for marker in CUT_MARKERS))
 # The refusal quotes the first sentence of a part that is not in the file.
 FIRST_SENTENCE = re.compile(r"^.*?[.!?](?= |$)")
+# Compared, never stored: typographic quotes, apostrophes, dashes and the
+# ellipsis count as their plain forms, so an excerpt typed with plain ones is
+# still the file's words.
+TYPOGRAPHIC_FORMS = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'", "\u02bc": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"',
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-",
+    "\u2212": "-", "\u2026": "...",
+})
+# Compared, never stored: Markdown marks are not words. A heading, bullet,
+# numbered or quote marker at the start of a line, and every *, _ and `.
+MARKDOWN_LINE_START = re.compile(r"^[ \t]*(?:(?:[#>*+\-]+|[0-9]+[.)])[ \t]+)*", re.MULTILINE)
+MARKDOWN_MARKS = re.compile(r"[*_`]")
 CUT_NOTE = "A '[…]' inside a source marks a place where text was cut from it."
 
 # Parts cut from the sources for neutrality, shown to the context checker only.
@@ -284,6 +297,7 @@ def validate_package(raw, *, staleness_days, now, runs_dir):
             "Send it as a list, or leave it out.".format(_kind(raw_sources)),
         )
 
+    problems = []
     held_back = []
     raw_held = raw.get("held_back")
     if raw_held is None:
@@ -309,20 +323,22 @@ def validate_package(raw, *, staleness_days, now, runs_dir):
                 "Leave 'cut' out; cut it once the user confirms it and it moves to "
                 "'sources'.".format(prefix),
             )
-        source, _adjustment = _source(index, raw_source, today, runs_real, prefix=prefix)
+        source, _adjustment = _source(index, raw_source, today, runs_real, problems, prefix=prefix)
         held_back.append(source)
 
     sources = []
     adjustments = []
     stale = []
     for index, raw_source in enumerate(raw_sources):
-        source, adjustment = _source(index, raw_source, today, runs_real)
+        source, adjustment = _source(index, raw_source, today, runs_real, problems)
         sources.append(source)
         if adjustment is not None:
             adjustments.append(adjustment)
         if source.age_days > staleness_days and source.confirmed_by_user is None:
             stale.append(source)
 
+    if problems:
+        _refuse_rewording(problems)
     if stale:
         _refuse_stale(stale, staleness_days)
 
@@ -455,7 +471,9 @@ def _optional_date(mapping, key, field):
     return value
 
 
-def _source(index, raw_source, today, runs_real, prefix=None):
+def _source(index, raw_source, today, runs_real, problems, prefix=None):
+    """One validated source. A part that is not the file's words is added to
+    problems, so that one refusal can name every such part."""
     if prefix is None:
         prefix = "sources[{}]".format(index)
     if not isinstance(raw_source, Mapping):
@@ -483,6 +501,12 @@ def _source(index, raw_source, today, runs_real, prefix=None):
             "one line: the title, author or address of the source.".format(prefix),
         )
     cut = _optional_string(raw_source, "cut", prefix + ".cut")
+    if cut is not None and not cut.strip():
+        _fail(
+            prefix + ".cut",
+            "The field '{}.cut' is empty. Leave it out, or put in it the text you cut "
+            "from the source.".format(prefix),
+        )
     confirmed = _optional_date(raw_source, "confirmed_by_user", prefix + ".confirmed_by_user")
     stated_date = _optional_date(raw_source, "date", prefix + ".date")
     path = raw_source.get("path")
@@ -493,9 +517,12 @@ def _source(index, raw_source, today, runs_real, prefix=None):
         modified, saved_run, data = _file_facts(path, prefix + ".path", runs_real)
         searchable = _searchable(data)
         if searchable is not None:
-            _check_words(prefix + ".content", path, content, searchable, ordered=True)
-            if cut is not None:
-                _check_words(prefix + ".cut", path, cut, searchable, ordered=False)
+            for field, text, ordered in ((prefix + ".content", content, True),
+                                         (prefix + ".cut", cut, False)):
+                if text is not None:
+                    start = _missing_part(text, searchable, ordered)
+                    if start is not None:
+                        problems.append((field, path, start))
         source_date = modified
         date_basis = DATE_BASIS_MODIFICATION_TIME
     else:
@@ -653,8 +680,12 @@ def _file_facts(path, field, runs_real):
 
 
 def _normalized(text):
-    """Text compared word for word: Unicode composed, every run of white space one space."""
-    return " ".join(unicodedata.normalize("NFC", text).split())
+    """Text as it is compared word for word: typographic forms made plain,
+    Unicode compatibility-composed, Markdown marks dropped, every run of white
+    space one space. Used for comparing only; nothing stored is changed."""
+    text = unicodedata.normalize("NFKC", text.translate(TYPOGRAPHIC_FORMS))
+    text = MARKDOWN_MARKS.sub("", MARKDOWN_LINE_START.sub("", text))
+    return " ".join(text.split())
 
 
 def _searchable(data):
@@ -699,25 +730,60 @@ def _json_strings(value):
     return found
 
 
-def _check_words(field, path, text, searchable, ordered):
-    """Refuse text that is not the file's own words. Parts are split at a cut marker."""
+def _missing_part(text, searchable, ordered):
+    """The start of the first part of text that is not the file's own words,
+    or None. Parts are split at a cut marker."""
     position = 0
     for part in CUT_MARKER_PATTERN.split(text):
         piece = _normalized(part)
         if not piece:
             continue
-        found = searchable.find(piece, position if ordered else 0)
+        found = _find_whole(searchable, piece, position if ordered else 0)
         if found < 0:
-            _fail(
-                field,
-                "The field '{}' is not the text of the file {!r}: the part that starts {!r} "
-                "is not in it, word for word and in order. Copy the excerpt from the file "
-                "exactly. To leave something out, put {} in its place and the part you left "
-                "out in 'cut'; never reword a source.".format(
-                    field, path, _first_sentence(piece), CUT_MARKERS[0]),
-            )
+            return _first_sentence(piece)
         if ordered:
             position = found + len(piece)
+    return None
+
+
+def _find_whole(searchable, piece, start):
+    """Where piece stands in searchable as whole words, from start on, or -1.
+
+    A part may not begin or end inside a word: "safe" is not found in "unsafe",
+    nor "20" in "200".
+    """
+    found = searchable.find(piece, start)
+    while found >= 0:
+        end = found + len(piece)
+        inside_before = found > 0 and piece[0].isalnum() and searchable[found - 1].isalnum()
+        inside_after = end < len(searchable) and piece[-1].isalnum() and searchable[end].isalnum()
+        if not inside_before and not inside_after:
+            return found
+        found = searchable.find(piece, found + 1)
+    return -1
+
+
+def _refuse_rewording(problems):
+    if len(problems) == 1:
+        field, path, start = problems[0]
+        message = (
+            "The field '{}' is not the text of the file {!r}: the part that starts {!r} "
+            "is not in it, word for word and in order. Copy the excerpt from the file "
+            "exactly. To leave something out, put {} in its place and the part you left "
+            "out in 'cut'; never reword a source.".format(field, path, start, CUT_MARKERS[0])
+        )
+    else:
+        named = "; ".join(
+            "'{}' ({!r}), the part that starts {!r}".format(field, path, start)
+            for field, path, start in problems
+        )
+        message = (
+            "The context package was refused because {} excerpts are not the text of their "
+            "files, word for word and in order: {}. Copy each excerpt from its file exactly. "
+            "To leave something out, put {} in its place and the part you left out in 'cut'; "
+            "never reword a source.".format(len(problems), named, CUT_MARKERS[0])
+        )
+    _fail_many([field for field, _path, _start in problems], message)
 
 
 def _inside(path_real, folder_real):

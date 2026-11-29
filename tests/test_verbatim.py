@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)
@@ -177,6 +178,93 @@ class TestWordForWord(Base):
         self.assertIsNone(self.validate(self.raw(FILE_TEXT)).to_saved()["sources"][0]["cut"])
 
 
+class TestTheComparison(Base):
+    """What counts as the file's own words: whole words only, with typographic
+    forms and Markdown marks not counted against an excerpt."""
+
+    def setUp(self):
+        super().setUp()
+        self.risk = self.write("risk.md", "The library is unsafe to use in production. "
+                                          "Tests are incomplete. About 200 users.")
+
+    def test_a_part_may_not_start_or_end_inside_a_word(self):
+        for content in ("safe to use in production.",
+                        "[…] safe to use in production.",
+                        "The library is unsafe to use in production. […] complete.",
+                        "About 20"):
+            with self.subTest(content=content):
+                error = self.refused(self.raw(content, path=self.risk))
+                self.assertEqual(error.fields, ("sources[0].content",))
+
+    def test_whole_words_around_a_cut_pass(self):
+        for content in ("[…] to use in production.",
+                        "The library is unsafe […] production.",
+                        "Tests are incomplete. […]"):
+            with self.subTest(content=content):
+                self.validate(self.raw(content, path=self.risk))
+
+    def test_a_cut_may_not_split_a_word_either(self):
+        error = self.refused(self.raw("[…] to use in production.", cut="un", path=self.risk))
+        self.assertEqual(error.fields, ("sources[0].cut",))
+
+    def test_typographic_quotes_and_dashes_match_plain_ones(self):
+        path = self.write("quotes.md", "The team said \u201cuse Postgres\u201d \u2014 it\u2019s fast.")
+        for content in ('The team said "use Postgres" - it\'s fast.',
+                        "it\u2019s fast.", "The team said \u201cuse Postgres\u201d"):
+            with self.subTest(content=content):
+                self.validate(self.raw(content, path=path))
+        # And the other way round: a curly apostrophe against a plain file.
+        plain = self.write("plain.md", "It's fast, really.")
+        self.validate(self.raw("It\u2019s fast", path=plain))
+
+    def test_markdown_marks_are_not_counted(self):
+        path = self.write("notes.md", "# Notes\n\n- **20 users** on `one` server\n> a quoted line\n"
+                                      "1. first step\n")
+        for content in ("Notes 20 users on one server a quoted line first step",
+                        "> 20 users on one server",
+                        "- **20 users**"):
+            with self.subTest(content=content):
+                self.validate(self.raw(content, path=path))
+
+    def test_a_composed_excerpt_matches_a_decomposed_file(self):
+        # U+0065 U+0301 in the file; U+00E9 in the excerpt.
+        path = self.write("accent.md", "Caf\u0065\u0301 opens at nine.")
+        self.validate(self.raw("Caf\u00e9 opens at nine.", path=path))
+
+    def test_a_text_file_holding_a_nul_is_not_checked(self):
+        path = self.write("odd.txt", "Plain text\x00 with a NUL byte.")
+        self.validate(self.raw("Anything at all.", path=path))
+
+    def test_cut_parts_need_not_follow_the_file_order(self):
+        self.validate(self.raw(KEPT, cut="We picked PostgreSQL because […] use PostgreSQL"))
+
+    def test_an_empty_cut_is_refused(self):
+        for cut in ("", "   "):
+            with self.subTest(cut=cut):
+                error = self.refused(self.raw(KEPT, cut=cut))
+                self.assertEqual(error.fields, ("sources[0].cut",))
+                self.assertEqual(
+                    str(error),
+                    "The field 'sources[0].cut' is empty. Leave it out, or put in it the "
+                    "text you cut from the source.")
+
+    def test_every_bad_excerpt_is_named_in_one_refusal(self):
+        raw = {"question": "Q?", "sources": [
+            {"label": "user-quoted", "path": self.path, "content": "A planning note says so."},
+            {"label": "user-quoted", "path": self.risk, "content": "safe to use"},
+            {"label": "user-quoted", "path": self.risk, "content": "Tests are incomplete."}]}
+        error = self.refused(raw)
+        self.assertEqual(error.fields, ("sources[0].content", "sources[1].content"))
+        self.assertEqual(
+            str(error),
+            "The context package was refused because 2 excerpts are not the text of their "
+            "files, word for word and in order: 'sources[0].content' ({!r}), the part that "
+            "starts 'A planning note says so.'; 'sources[1].content' ({!r}), the part that "
+            "starts 'safe to use'. Copy each excerpt from its file exactly. To leave something "
+            "out, put […] in its place and the part you left out in 'cut'; never reword a "
+            "source.".format(self.path, self.risk))
+
+
 class TestRendering(Base):
     def test_the_council_never_sees_the_cut(self):
         pkg = self.validate(self.raw(KEPT, cut=CUT))
@@ -214,6 +302,17 @@ class TestRendering(Base):
 
 
 class TestARun(ot.Base):
+    def test_the_estimate_counts_the_checkers_larger_rendering(self):
+        h = self.harness()
+        raw = self.package_with_cut(h)
+        expected = package.validate_package(raw, staleness_days=30, now=ot.NOW,
+                                            runs_dir=h.cfg.runs_dir).checker_rendering
+        with mock.patch.object(orchestrator.costs, "estimate_run",
+                               side_effect=orchestrator.costs.estimate_run) as spy:
+            started = h.start(raw)
+        self.assertEqual(started.status, orchestrator.OUTCOME_RESULT, started)
+        self.assertEqual(spy.call_args.kwargs["package_bytes"], len(expected.encode("utf-8")))
+
     def package_with_cut(self, h):
         raw = h.package(content="The plan costs little. […]")
         raw["sources"][0]["cut"] = "We already chose the plan."

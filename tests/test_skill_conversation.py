@@ -49,9 +49,10 @@ REQUIRED = (
     ("the first call of a typed run comes before any question",
      "as the first council call of the turn, before asking the user anything"),
     ("flagged phrases are rewritten while a pass is left",
-     "With a pass left, rewrite every flagged phrase."),
-    ("a rewritten phrase is checked once more, else the council runs",
-     "step 7 if you rewrote a phrase, else step 8"),
+     "With a pass left, rewrite every flagged phrase outside a source; one inside a source "
+     "moves to that source's `cut`."),
+    ("a changed package is checked once more, else the council runs",
+     "step 7 if you changed the package, else step 8"),
     ("an unchanged package goes to the council run", "step 7 if the package changed, else step 8"),
     ("a credit stop is relayed as a stop", "\"OpenRouter refused a call because\""),
     ("a stale source goes where only the checker sees it",

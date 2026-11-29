@@ -574,7 +574,7 @@ class TestStrictJson(Folder):
         outside = os.path.join(self.base, "copy.json")
         shutil.copyfile(self.path(), outside)
         package = validate_package(
-            {"question": "Q?", "sources": [{"label": "user-quoted", "content": "c", "path": outside}]},
+            {"question": "Q?", "sources": [{"label": "user-quoted", "content": "council", "path": outside}]},
             staleness_days=30, now=datetime.datetime.now(datetime.timezone.utc),
             runs_dir=self.runs)
         self.assertEqual(package.sources[0].label, "llm-generated")
@@ -1525,7 +1525,7 @@ class TestMarkerAsSource(Folder):
             with self.subTest(path=os.path.basename(path)):
                 package = validate_package(
                     {"question": "Q?",
-                     "sources": [{"label": "outside-source", "reference": "r", "content": "c",
+                     "sources": [{"label": "outside-source", "reference": "r", "content": "council",
                                   "path": path}]},
                     staleness_days=30, now=datetime.datetime.now(datetime.timezone.utc),
                     runs_dir=self.runs)

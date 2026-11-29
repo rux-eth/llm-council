@@ -895,8 +895,11 @@ def _render_pass(lines, record):
         lines.append("gaps: none")
     for number, gap in enumerate(gaps, 1):
         gap = _object(gap, "a checker gap")
+        # "blocking" is in saved runs from before the checker ranked its gaps.
         for key, name in (("needed", "needed"), ("why", "why"), ("where", "where"),
                           ("blocking", "blocking")):
+            if key == "blocking" and key not in gap:
+                continue
             _put(lines, "gap %d %s" % (number, name), gap.get(key))
     _put(lines, "leading language", record.get("leading_language"))
     _put(lines, "ignored keys", record.get("ignored_keys"))

@@ -49,9 +49,9 @@ If a council tool is known to you only by its name, load the four with a tool se
 2. In a typed run, build the package and call `council_start` in that same turn, as the first council call of the turn, before asking the user anything. Reading files first is fine. A question to the user before the start would make the typed run prompt.
 3. Build the package (next section). Then apply rule 11. Attach at the start only the sources within the limit.
 4. Call `council_start` once.
-5. Read every item of the result (see "Reading a result"). With a pass left, rewrite every flagged phrase. Then:
+5. Read every item of the result (see "Reading a result"). With a pass left, rewrite every flagged phrase outside a source; one inside a source moves to that source's `cut`. Then:
    - A failed pass, or no pass left (passes used M of M): ask nothing; step 8.
-   - Verdict `sufficient`: ask nothing, held-back sources included; step 7 if you rewrote a phrase, else step 8.
+   - Verdict `sufficient`: ask nothing, held-back sources included; step 7 if you changed the package, else step 8.
    - Verdict `insufficient`: for every open gap, whatever its `where`, look first, and only, in this conversation, the project folder's files and your memory files, and fill what you find (rule 6). Then gather the batched message: what you found and where; each held-back source, with "is this still valid?" and its date; each file outside the project folder you want to attach, memory files included; and only the gaps you could not settle, most pressing first. Never ask again about a gap the user does not know, even reworded. With a question in it, step 6; with none, say what you found and where; step 7 if the package changed, else step 8.
 6. Send the batched message, with the note that "I don't know" is a fine answer, and end the turn. A later round may send one.
 7. Fold in the user's answer, if there is one:
