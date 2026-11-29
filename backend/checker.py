@@ -94,8 +94,8 @@ STATE_KEYS = (
 )
 SECOND_LOOK_RESULT_KEYS = (
     "model", "status", "reason", "splits", "answer_labels", "ignored_keys",
-    "raw_reply", "usage", "cost", "finish_reason", "failure", "prompt_bytes",
-    "started_at", "finished_at",
+    "raw_reply", "usage", "cost", "finish_reason", "failure", "served_model",
+    "reasoning_tokens", "prompt_bytes", "started_at", "finished_at",
 )
 
 # Only these key names, all written by this code, may appear in
@@ -297,8 +297,9 @@ class PassLimitError(CheckerError):
 # -- Pre-run pass ----------------------------------------------------------
 
 def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
-             timeout, max_output_tokens, transport, clock):
-    """Run one pre-run checker pass and return the new checker state."""
+             timeout, max_output_tokens, transport, clock, reasoning_effort):
+    """Run one pre-run checker pass and return the new checker state.
+    `reasoning_effort` (a level, or None for none) is sent with the call."""
     _check_rendering(rendering)
     _check_model(model)
     _check_limit(pass_limit)
@@ -315,7 +316,8 @@ def run_pass(rendering, *, state=None, dont_know=(), model, pass_limit, api_key,
     ]
     size = _message_bytes(messages)
     started = _timestamp_text(clock)
-    result, error_type = _call(model, messages, api_key=api_key, timeout=timeout,
+    result, error_type = _call(model, messages, reasoning_effort=reasoning_effort,
+                               api_key=api_key, timeout=timeout,
                                max_output_tokens=max_output_tokens, transport=transport)
     finished = _timestamp_text(clock)
 
@@ -478,7 +480,8 @@ class _SendWatch(object):
         return send(method, url, headers, body, timeout)
 
 
-def _call(model, messages, *, api_key, timeout, max_output_tokens, transport):
+def _call(model, messages, *, api_key, timeout, max_output_tokens, transport,
+          reasoning_effort):
     """One checker call: (result, None), or (failed result, error type name).
 
     An unexpected exception raised once the request was handed to
@@ -491,7 +494,7 @@ def _call(model, messages, *, api_key, timeout, max_output_tokens, transport):
         return openrouter.chat_completion(
             model, messages, api_key=api_key, timeout=timeout,
             max_output_tokens=max_output_tokens, transport=watch,
-            extra_body=RESPONSE_FORMAT,
+            extra_body=RESPONSE_FORMAT, reasoning_effort=reasoning_effort,
         ), None
     except Exception as exc:
         if not watch.attempted:
@@ -581,6 +584,8 @@ def _call_fields(result):
         "cost": data["cost"],
         "finish_reason": data["finish_reason"],
         "failure": data["failure"],
+        "served_model": data["served_model"],
+        "reasoning_tokens": data["reasoning_tokens"],
     }
 
 
@@ -769,8 +774,9 @@ def _is_text(value):
 # -- Second look -----------------------------------------------------------
 
 def second_look(rendering, answers, *, model, api_key, timeout, max_output_tokens, transport,
-                clock):
-    """Read the stage 1 answers and report assumption splits. One call at most."""
+                clock, reasoning_effort):
+    """Read the stage 1 answers and report assumption splits. One call at most.
+    `reasoning_effort` (a level, or None for none) is sent with the call."""
     _check_rendering(rendering)
     _check_model(model)
     _check_clock(clock)
@@ -788,6 +794,8 @@ def second_look(rendering, answers, *, model, api_key, timeout, max_output_token
         "cost": None,
         "finish_reason": None,
         "failure": None,
+        "served_model": None,
+        "reasoning_tokens": None,
     }
     result.update(_call_measures(None, None, None))
     if len(pairs) < MIN_ANSWERS_FOR_SECOND_LOOK:
@@ -807,7 +815,8 @@ def second_look(rendering, answers, *, model, api_key, timeout, max_output_token
     size = _message_bytes(messages)
     started = _timestamp_text(clock)
     call, error_type = _call(model, messages, api_key=api_key, timeout=timeout,
-                             max_output_tokens=max_output_tokens, transport=transport)
+                             max_output_tokens=max_output_tokens, transport=transport,
+                             reasoning_effort=reasoning_effort)
     result.update(_call_measures(size, started, _timestamp_text(clock)))
     result.update(_call_fields(call))
     if error_type is not None:

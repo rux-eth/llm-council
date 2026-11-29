@@ -91,8 +91,9 @@ def raw_reply(status, body, headers=None):
 
 
 def chat_body(content, finish_reason="stop", usage=None, choice_error=None,
-              reasoning_details=None):
-    """A chat-completion response body. `usage=None` omits the usage block."""
+              reasoning_details=None, model="example-lab/alpha-1"):
+    """A chat-completion response body. `usage=None` omits the usage block.
+    `model` is the id the response reports it was served by."""
     message = {"role": "assistant", "content": content}
     if reasoning_details is not None:
         message["reasoning_details"] = reasoning_details
@@ -103,7 +104,7 @@ def chat_body(content, finish_reason="stop", usage=None, choice_error=None,
         "id": "gen-fake-0001",
         "object": "chat.completion",
         "created": 1700000000,
-        "model": "example-lab/alpha-1",
+        "model": model,
         "choices": [choice],
     }
     if usage is not None:
@@ -112,10 +113,10 @@ def chat_body(content, finish_reason="stop", usage=None, choice_error=None,
 
 
 def chat_reply(content, finish_reason="stop", usage=None, choice_error=None,
-               reasoning_details=None, headers=None):
+               reasoning_details=None, headers=None, model="example-lab/alpha-1"):
     """A 200 chat-completion reply."""
     return json_reply(
-        chat_body(content, finish_reason, usage, choice_error, reasoning_details),
+        chat_body(content, finish_reason, usage, choice_error, reasoning_details, model),
         200,
         headers,
     )

@@ -76,9 +76,9 @@ A run goes like this. Claude builds the context package from the conversation an
 
 At the default settings a run makes 11 or 12 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one or two checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 3, a run makes up to 13.
 
-At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.90, and at $1.50 if every call used its full output cap. These figures use the prices OpenRouter listed for the four default models on 2026-11-25. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.90, and at $1.50 if every call used its full output cap. These figures are for the default preset, `karpathy`, and use the prices OpenRouter listed for its four models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
 
-Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 124,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
+Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 124,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
 
 Claude usage is extra. Building the context package and relaying the answer use your Claude Code session's own model, on top of what OpenRouter charges. In test sessions, a typed run on a large default model used about $0.70 of Claude usage, and a run in plan mode about $0.53.
 
@@ -121,7 +121,7 @@ Calls made from Code Mode have not been tested; if Claude Code reports them diff
 
 ## What is sent, and to whom
 
-- The question and the context package go to OpenRouter, and from there to the vendors of the configured models: four by default, from OpenAI, Google, Anthropic and xAI. The package can hold excerpts of your files.
+- The question and the context package go to OpenRouter, and from there to the vendors of the configured models: four in every preset, from OpenAI, Google, Anthropic and xAI. The package can hold excerpts of your files.
 - The record of your stance is saved with the run and never sent to a model.
 - The plugin contacts `openrouter.ai` only. Its client refuses any other host and ignores proxy and certificate settings in the environment. The manifest lists `openrouter.ai` under `network.hosts`; Claude Code shows that list, and the list does not allow or block a host by itself.
 - The plugin sends no telemetry.
@@ -140,25 +140,46 @@ The `runs_dir` and `ledger_path` settings take an absolute path or one that star
 
 `council_details` reads a saved run back in seven sections, quotes all text taken from the file, and cuts a reply longer than the `details_max_chars` setting.
 
+## Presets
+
+The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `karpathy`, the lineup of the original council. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-28, first as expected and then with every call at its full output cap.
+
+| Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Per-run limit | Estimate | At the cap |
+|---|---|---|---|---|---|---|---|
+| `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | $1.00 | $0.29 | $0.47 |
+| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.66 | $1.09 |
+| `max` | `~openai/gpt-astra-latest`, `~anthropic/claude-fable-latest`, `~google/gemini-pro-latest`, `~x-ai/grok-latest` | `~anthropic/claude-fable-latest` | `~google/gemini-pro-latest` | `high` | $3.00 | $1.42 | $2.33 |
+| `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | $2.00 | $0.90 | $1.50 |
+
+- The `budget` and `max` lineups are best guesses, with no measurement behind them.
+- Alias ids, the ones that start with `~`, follow new releases, so the model behind an alias and its price can change without notice.
+- To pin a model, put exact ids into the model settings; the details of a saved run show the id each call was served by.
+- The `karpathy` preset sends no reasoning effort. Under `budget`, `balanced` or `max` no value means "send none"; to run without one, choose `karpathy` and set the models yourself.
+- An unset `checker_model` is the preset's checker, so the context package goes to that model's vendor even when you changed the other models.
+- The estimate does not change with the reasoning effort, and a higher effort can cost more than the estimate.
+- Before a run with a reasoning effort, the plugin checks that every configured model lists that effort in OpenRouter's public model list, and refuses the run with no paid call if one does not.
+
 ## Settings
 
 Change a setting in a Claude Code session with `/plugin configure llm-council`. Whether a changed setting reaches a session that is already running has not been checked, so start a new session after a change.
 
-Every default is a judgment, not a measurement. The four confidence thresholds and the estimate's three assumptions (`estimate_answer_tokens`, `estimate_reasoning_multiplier` and `estimate_bytes_per_token`) are best guesses that no source has tested.
+Every default is a judgment, not a measurement. The five settings marked "the preset's" take the value of the preset named by `preset` when they are empty (see Presets). The four confidence thresholds and the estimate's three assumptions (`estimate_answer_tokens`, `estimate_reasoning_multiplier` and `estimate_bytes_per_token`) are best guesses that no source has tested.
 
 | Setting | Default | Allowed | What it sets |
 |---|---|---|---|
 | `openrouter_api_key` | none (required) | 41 characters or more | Your OpenRouter API key. |
-| `council_models` | `openai/gpt-6.2-astra`, `google/gemini-4-argon`, `anthropic/claude-sonnet-5.5`, `x-ai/grok-4.7` | ids from OpenRouter's public model list, with no commas | The models that answer and rank each other. |
-| `chairman_model` | `google/gemini-4-argon` | an id from the list | The model that writes the final answer. |
-| `checker_model` | empty | an id from the list, or empty for the chairman model | The model that checks the context. |
+| `preset` | `karpathy` | `budget`, `balanced`, `max` or `karpathy`, in lower case | The lineup that fills the five settings marked "the preset's". |
+| `council_models` | the preset's | ids from OpenRouter's public model list, with no commas | The models that answer and rank each other. |
+| `chairman_model` | the preset's | an id from the list, or empty for the preset's | The model that writes the final answer. |
+| `checker_model` | the preset's | an id from the list, or empty for the preset's | The model that checks the context. |
+| `reasoning_effort` | the preset's | one word with no spaces that every configured model lists, or empty for the preset's | The reasoning effort sent with every model call. |
 | `checker_max_passes` | `2` | 1 to 3 | How many times the checker may read the context. |
 | `confidence_high_agreement` | `1.0` | above 0.5, at most 1, not below the medium share | The share of answers with one bottom line needed for High. |
 | `confidence_medium_agreement` | `0.75` | above 0.5, at most 1 | The share of answers with one bottom line needed for Medium. |
 | `confidence_ranking_consensus` | `0.6666` | above 0.5, at most 1 | The share of an answer's reviewers that must rank it first. |
 | `confidence_ranking_min_voters` | `2` | 2 or more | The fewest reviewers before rankings can agree. |
 | `staleness_days` | `30` | 0 or more | The age, in days, above which a file must be confirmed. |
-| `per_run_limit_usd` | `2.0` | above 0 | The spending limit per run, in US dollars. |
+| `per_run_limit_usd` | the preset's | above 0 | The spending limit per run, in US dollars. |
 | `monthly_limit_usd` | `20` | above 0 | The spending limit per calendar month in UTC, in US dollars. |
 | `save_runs` | `true` | true or false | Whether runs are saved. |
 | `runs_dir` | `~/.llm-council/runs` | an absolute path or one that starts with `~/` | The folder for saved runs. |

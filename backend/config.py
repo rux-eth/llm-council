@@ -24,9 +24,16 @@ Loading succeeds without the API key, because the free details tool needs
 none. The Config object and every error message keep the key's value out of
 their text.
 
+The setting `preset` names one row of the PRESETS table. Each of the five
+settings a preset governs (the council's models, the chairman, the checker,
+the reasoning effort and the per-run limit) takes the user's value when one
+is set, and the preset's value otherwise. This is resolved once, in
+load_config; Config.from_preset names the keys the preset supplied.
+
 check_model_ids compares every configured model id with the public model
 list that the caller already fetched through backend/openrouter.py, and hands
-that same list back for later use.
+that same list back for later use. check_reasoning_effort compares the
+reasoning effort to be sent with what that list says each model supports.
 """
 
 import dataclasses
@@ -71,17 +78,53 @@ class Setting:
     required: bool = False
 
 
+@dataclasses.dataclass(frozen=True)
+class Preset:
+    """One named lineup: the value of each setting a preset governs.
+    `reasoning_effort` None means no effort is sent."""
+
+    name: str
+    council_models: Tuple[str, ...]
+    chairman_model: str
+    checker_model: str
+    reasoning_effort: Optional[str]
+    per_run_limit_usd: float
+
+
+# The shipped lineups. Member order is the call order. Ids that start with
+# "~" are aliases that follow a vendor's newest release.
+PRESETS = (
+    Preset("budget",
+           ("~openai/gpt-luna-latest", "~anthropic/claude-haiku-latest",
+            "google/gemini-3.5-flash-lite", "x-ai/grok-4.3"),
+           "~anthropic/claude-sonnet-latest", "~google/gemini-pro-latest", "low", 1.00),
+    Preset("balanced",
+           ("~openai/gpt-sol-latest", "~google/gemini-pro-latest",
+            "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
+           "~anthropic/claude-opus-latest", "~google/gemini-pro-latest", "medium", 2.00),
+    Preset("max",
+           ("~openai/gpt-astra-latest", "~anthropic/claude-fable-latest",
+            "~google/gemini-pro-latest", "~x-ai/grok-latest"),
+           "~anthropic/claude-fable-latest", "~google/gemini-pro-latest", "high", 3.00),
+    Preset("karpathy",
+           ("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
+            "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
+           "~google/gemini-pro-latest", "~google/gemini-pro-latest", None, 2.00),
+)
+
+PRESETS_BY_NAME = {preset.name: preset for preset in PRESETS}
+
+# The settings a preset governs: every field of Preset but its name.
+GOVERNED_KEYS = tuple(field.name for field in dataclasses.fields(Preset) if field.name != "name")
+
 SETTINGS = (
     Setting("openrouter_api_key", KIND_SECRET, sensitive=True, required=True),
-    Setting("council_models", KIND_MODEL_LIST, default=(
-        "openai/gpt-6.2-astra",
-        "google/gemini-4-argon",
-        "anthropic/claude-sonnet-5.5",
-        "x-ai/grok-4.7",
-    )),
-    Setting("chairman_model", KIND_STRING, default="google/gemini-4-argon"),
-    # No default: an unset checker model is the chairman's id.
+    Setting("preset", KIND_STRING, default="karpathy"),
+    # No default for the next four and the per-run limit: unset means the preset's.
+    Setting("council_models", KIND_MODEL_LIST),
+    Setting("chairman_model", KIND_STRING),
     Setting("checker_model", KIND_STRING),
+    Setting("reasoning_effort", KIND_STRING),
     Setting("checker_max_passes", KIND_INTEGER, default=2, minimum=1, maximum=3),
     # Confidence thresholds: shares of the answers, or of an answer's reviewers,
     # compared exactly. The high share may not be below the medium share.
@@ -92,7 +135,7 @@ SETTINGS = (
     Setting("confidence_ranking_consensus", KIND_NUMBER, default=0.6666, above=0.5, maximum=1.0),
     Setting("confidence_ranking_min_voters", KIND_INTEGER, default=2, minimum=2),
     Setting("staleness_days", KIND_INTEGER, default=30, minimum=0),
-    Setting("per_run_limit_usd", KIND_NUMBER, default=2.0, above=0),
+    Setting("per_run_limit_usd", KIND_NUMBER, above=0),
     Setting("monthly_limit_usd", KIND_NUMBER, default=20.0, above=0),
     Setting("save_runs", KIND_BOOLEAN, default=True),
     Setting("runs_dir", KIND_PATH, default="~/.llm-council/runs"),
@@ -311,6 +354,8 @@ def _config_fields():
     for setting in SETTINGS:
         # The key never appears in repr() or str().
         fields.append((setting.key, Any, dataclasses.field(repr=not setting.sensitive)))
+    # Not a setting and never saved: the governed keys the preset supplied.
+    fields.append(("from_preset", Tuple[str, ...], dataclasses.field(default=())))
     return fields
 
 
@@ -319,15 +364,47 @@ Config = dataclasses.make_dataclass(
     _config_fields(),
     frozen=True,
     namespace={
-        "__doc__": "Every setting, decoded and checked. Built by load_config.",
+        "__doc__": "Every setting, decoded, resolved against the preset and checked. "
+                   "Built by load_config.",
         "has_api_key": property(lambda self: self.openrouter_api_key is not None),
     },
 )
 Config.__module__ = __name__
 
 
+def _check_effort_text(value):
+    if _has_space_or_control(value):
+        raise InvalidValue(
+            "has a space, line break or control character inside it; a reasoning effort is "
+            "one word with no spaces")
+
+
+def _preset_names():
+    names = [preset.name for preset in PRESETS]
+    return ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def _resolve_preset(values, problems):
+    """Fill each unset governed setting from the preset; the keys filled, in order."""
+    if "preset" not in values:
+        return ()
+    preset = PRESETS_BY_NAME.get(values["preset"])
+    if preset is None:
+        problems.append(("preset", _sentence(
+            "preset", "is not the name of a preset; set it to one of %s, written in lower "
+                      "case exactly as shown" % _preset_names())))
+        return ()
+    supplied = []
+    for key in GOVERNED_KEYS:
+        if key in values and values[key] is None:
+            values[key] = getattr(preset, key)
+            supplied.append(key)
+    return tuple(supplied)
+
+
 def load_config(environ):
-    """Read, decode and check every setting from `environ` (a mapping)."""
+    """Read, decode and check every setting from `environ` (a mapping), and
+    resolve the settings a preset governs."""
     values = {}
     problems = []
     for setting in SETTINGS:
@@ -342,13 +419,14 @@ def load_config(environ):
                 value = _decode(setting, text, environ)
                 if value is not None:
                     _check_bounds(setting, value)
+                if setting.key == "reasoning_effort":
+                    _check_effort_text(value)
         except InvalidValue as exc:
             problems.append((setting.key, _sentence(setting.key, exc)))
             continue
         values[setting.key] = value
 
-    if values.get("checker_model") is None and "checker_model" in values:
-        values["checker_model"] = values.get("chairman_model")
+    from_preset = _resolve_preset(values, problems)
 
     high, medium = values.get("confidence_high_agreement"), values.get("confidence_medium_agreement")
     if high is not None and medium is not None and high < medium:
@@ -368,7 +446,7 @@ def load_config(environ):
 
     if problems:
         raise ConfigError(problems)
-    return Config(**values)
+    return Config(from_preset=from_preset, **values)
 
 
 # -- The model-id check ----------------------------------------------------
@@ -411,6 +489,33 @@ def configured_model_ids(config):
     return tuple(seen)
 
 
+# How a refusal names the part a model id plays, by the setting that holds it.
+_ROLES = {"council_models": "council member", "chairman_model": "chairman",
+          "checker_model": "checker"}
+
+
+def _from_preset(config, key):
+    return key in getattr(config, "from_preset", ())
+
+
+def _missing_sentences(config, model_id, keys):
+    sentences = []
+    own = [key for key in keys if not _from_preset(config, key)]
+    if own:
+        sentences.append(
+            "The model id %s (in %s) is not in OpenRouter's public model list; correct "
+            "the setting to a listed id, including any suffix after a colon."
+            % (model_id, " and ".join(own)))
+    for key in keys:
+        if _from_preset(config, key):
+            sentences.append(
+                "The model id %s, which the preset %s supplies as its %s, is not in "
+                "OpenRouter's public model list; set the setting %s to a listed id, or "
+                "choose another preset in the setting preset."
+                % (model_id, config.preset, _ROLES[key], key))
+    return sentences
+
+
 def check_model_ids(config, listing):
     """Compare the configured ids with `listing`, a ModelListResult from
     openrouter.list_models. Ids match only as exact strings: the list also
@@ -436,9 +541,68 @@ def check_model_ids(config, listing):
                    % len(configured_model_ids(config)))
     else:
         message = " ".join(
-            "The model id %s (in %s) is not in OpenRouter's public model list; correct "
-            "the setting to a listed id, including any suffix after a colon."
-            % (model_id, " and ".join(sources[model_id]))
-            for model_id in missing)
+            sentence for model_id in missing
+            for sentence in _missing_sentences(config, model_id, sources[model_id]))
     return ModelIdCheck(checked=True, ok=not missing, missing=missing,
                         models=listing.models, failure=None, message=message)
+
+
+@dataclasses.dataclass(frozen=True)
+class EffortCheck:
+    """The result of comparing the reasoning effort with the model list.
+    ok: True when no effort is sent or every configured model lists it.
+    message: full sentences for the reader; empty when ok."""
+
+    ok: bool
+    message: str
+
+
+def _supported_efforts(entry):
+    """The levels an entry lists, or None when it lists none in a usable form."""
+    reasoning = entry.get("reasoning") if isinstance(entry, dict) else None
+    if not isinstance(reasoning, dict):
+        return None
+    efforts = reasoning.get("supported_efforts")
+    if not isinstance(efforts, list) or not all(isinstance(level, str) for level in efforts):
+        return None
+    return efforts
+
+
+def check_reasoning_effort(config, models):
+    """Check that every configured model (members, chairman, checker) lists
+    the reasoning effort to be sent in `models`, the parsed public model list.
+    With no effort to send, nothing is checked. Makes no call, and its
+    refusal holds no text taken from the list."""
+    level = config.reasoning_effort
+    if level is None:
+        return EffortCheck(ok=True, message="")
+    entries = {}
+    for entry in models or ():
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            entries.setdefault(entry["id"], entry)
+    if _from_preset(config, "reasoning_effort"):
+        level_source = "the preset %s" % config.preset
+    else:
+        level_source = "the setting reasoning_effort"
+    no_effort = " or ".join(preset.name for preset in PRESETS if preset.reasoning_effort is None)
+    sentences = []
+    checked = []
+    for model_id, key in _model_settings(config):
+        if model_id in checked:
+            continue
+        checked.append(model_id)
+        efforts = _supported_efforts(entries.get(model_id))
+        if efforts is not None and level in efforts:
+            continue
+        if _from_preset(config, key):
+            id_source = "the preset %s as its %s" % (config.preset, _ROLES[key])
+        else:
+            id_source = "the setting %s" % key
+        sentences.append(
+            "The model %s, from %s, does not list the reasoning effort %s, which comes from "
+            "%s, in OpenRouter's public model list, so the run was refused and no paid call "
+            "was made. Set reasoning_effort to a level every configured model lists, set %s "
+            "to a model that lists %s, or choose a preset that sends no reasoning effort (%s) "
+            "and leave reasoning_effort empty."
+            % (model_id, id_source, level, level_source, key, level, no_effort))
+    return EffortCheck(ok=not sentences, message=" ".join(sentences))

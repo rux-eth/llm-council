@@ -128,7 +128,7 @@ class TestPresetsThroughTheEngine(Base):
         t = self.transport({"replies": {"pass": [{"preset": "pass_with_gaps"}]}})
         state = checker.run_pass("Question: q", model=MODEL, pass_limit=2, api_key=KEY,
                                          timeout=10, max_output_tokens=1000, transport=t,
-                                         clock=fixed_clock)
+                                         clock=fixed_clock, reasoning_effort=None)
         record = state["passes"][-1]
         self.assertEqual(record["status"], checker.STATUS_OK, record)
         self.assertEqual(sorted(g["where"] for g in record["gaps"]), sorted(checker.WHERES))
@@ -139,12 +139,12 @@ class TestPresetsThroughTheEngine(Base):
                                         "second_look": [{"preset": "second_look_no_splits"}]}})
         state = checker.run_pass("Question: q", model=MODEL, pass_limit=2, api_key=KEY,
                                          timeout=10, max_output_tokens=1000, transport=t,
-                                         clock=fixed_clock)
+                                         clock=fixed_clock, reasoning_effort=None)
         record = state["passes"][-1]
         self.assertEqual((record["status"], record["verdict"]), (checker.STATUS_OK, "sufficient"))
         look = checker.second_look("Question: q", [("A", "yes"), ("B", "yes")], model=MODEL,
                                    api_key=KEY, timeout=10, max_output_tokens=1000, transport=t,
-                                   clock=fixed_clock)
+                                   clock=fixed_clock, reasoning_effort=None)
         self.assertEqual(look["status"], checker.STATUS_OK, look)
 
     def test_every_preset_name_is_known(self):

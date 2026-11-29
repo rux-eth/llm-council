@@ -359,8 +359,8 @@ class TestManifest(unittest.TestCase):
     def test_settings_and_defaults(self):
         options = load_manifest()["userConfig"]
         self.assertEqual(set(options), {
-            "openrouter_api_key", "council_models", "chairman_model",
-            "checker_model", "checker_max_passes", "staleness_days",
+            "openrouter_api_key", "preset", "council_models", "chairman_model",
+            "checker_model", "reasoning_effort", "checker_max_passes", "staleness_days",
             "confidence_high_agreement", "confidence_medium_agreement",
             "confidence_ranking_consensus", "confidence_ranking_min_voters",
             "per_run_limit_usd", "monthly_limit_usd", "save_runs", "runs_dir",
@@ -377,14 +377,15 @@ class TestManifest(unittest.TestCase):
         models = options["council_models"]
         self.assertEqual(models["type"], "string")
         self.assertIs(models["multiple"], True)
-        self.assertEqual(models["default"], [
-            "openai/gpt-6.2-astra", "google/gemini-4-argon",
-            "anthropic/claude-sonnet-5.5", "x-ai/grok-4.7",
-        ])
+        # Empty means the preset's lineup, so no default is shipped here.
+        self.assertNotIn("default", models)
+        self.assertEqual(options["preset"]["type"], "string")
+        self.assertEqual(options["preset"]["default"], "karpathy")
         self.assertEqual(options["chairman_model"]["type"], "string")
-        self.assertEqual(options["chairman_model"]["default"], "google/gemini-4-argon")
+        self.assertNotIn("default", options["chairman_model"])
+        self.assertNotIn("default", options["reasoning_effort"])
         self.assertEqual(options["per_run_limit_usd"]["type"], "number")
-        self.assertEqual(options["per_run_limit_usd"]["default"], 2.00)
+        self.assertNotIn("default", options["per_run_limit_usd"])
         self.assertEqual(options["save_runs"]["type"], "boolean")
         self.assertIs(options["save_runs"]["default"], True)
         self.assertEqual(options["runs_dir"]["type"], "string")

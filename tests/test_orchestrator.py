@@ -40,7 +40,7 @@ NOW = datetime.datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
 KEY = "sk-or-v1-synthetic0test0key0" + "0123456789abcdef" * 3
 MEMBERS = ("lab-a/one", "lab-b/two", "lab-c/three", "lab-d/four")
 # As at the shipped defaults, the chairman is one of the members and the
-# checker (left unset) is the chairman.
+# checker is the chairman's model, set here by hand.
 CHAIRMAN = "lab-b/two"
 WAIT_SECONDS = 10
 PREFIX = config.OPTION_ENV_PREFIX
@@ -203,6 +203,7 @@ def make_env(tmp, overrides):
         PREFIX + "OPENROUTER_API_KEY": KEY,
         PREFIX + "COUNCIL_MODELS": ",".join(MEMBERS),
         PREFIX + "CHAIRMAN_MODEL": CHAIRMAN,
+        PREFIX + "CHECKER_MODEL": CHAIRMAN,
         PREFIX + "RUNS_DIR": os.path.join(tmp, "runs"),
         PREFIX + "LEDGER_PATH": os.path.join(tmp, "ledger.jsonl"),
     }

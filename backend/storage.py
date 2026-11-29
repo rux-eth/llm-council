@@ -198,6 +198,10 @@ PART_DAMAGED = ("The saved run file {name} in {folder} is damaged: {where} {prob
 UNEXPECTED_READ = ("council_details could not read the saved run because the code that reads "
                    "saved runs failed unexpectedly ({kind}); nothing from the file is shown.")
 NO_QUESTION = "Question: not available, because the saved package has no question."
+# The overview's lines on the preset and the reasoning effort. A run saved
+# before presets existed records neither.
+NO_PRESET_RECORDED = "This saved run does not record a preset or a reasoning effort."
+NO_EFFORT_SENT = "No reasoning effort was sent with this run's calls."
 COUNCIL_NOT_RUN = "The council has not run yet in this saved run."
 CHECKER_NOT_RUN = "The context check has not run yet in this saved run."
 SECOND_LOOK_NOT_YET = "Second look: it has not run yet in this saved run."
@@ -819,6 +823,20 @@ def _council(run):
     return None if council is None else _object(council, "council")
 
 
+def _preset_lines(lines, run):
+    settings = run.get("settings")
+    settings = {} if settings is None else _object(settings, "settings")
+    if "preset" not in settings:
+        lines.append(NO_PRESET_RECORDED)
+        return
+    _put(lines, "preset", settings.get("preset"))
+    effort = settings.get("reasoning_effort")
+    if effort is None:
+        lines.append(NO_EFFORT_SENT)
+    else:
+        _put(lines, "reasoning effort", effort)
+
+
 def _render_overview(run, item, section):
     if item is not None:
         return [NO_ITEMS.format(section=section)], []
@@ -829,6 +847,7 @@ def _render_overview(run, item, section):
     else:
         _put(lines, "saved at", saved_at)
     _put(lines, "phase", run.get("phase"))
+    _preset_lines(lines, run)
     council = _council(run)
     if council is None:
         lines.append(COUNCIL_NOT_RUN)
@@ -1060,6 +1079,12 @@ def _call_row(lines, prefix, record, with_stage):
         _put(lines, prefix + " stage", record.get("stage"))
         _put(lines, prefix + " role", record.get("role"))
     _put(lines, prefix + " model", record.get("model"))
+    # The served id is text from the response: _put quotes it.
+    served = record.get("served_model")
+    if isinstance(served, str):
+        _put(lines, prefix + " served model", served)
+    else:
+        lines.append(prefix + " served model: unknown")
     cost = record.get("cost")
     if _number(cost):
         _put(lines, prefix + " cost", cost)
@@ -1072,6 +1097,11 @@ def _call_row(lines, prefix, record, with_stage):
             _put(lines, "%s %s" % (prefix, name), value)
         else:
             lines.append("%s %s: unknown" % (prefix, name))
+    reasoning = record.get("reasoning_tokens")
+    if _number(reasoning):
+        _put(lines, prefix + " reasoning tokens", reasoning)
+    else:
+        lines.append(prefix + " reasoning tokens: unknown")
     if record.get("reason") is not None:
         _put(lines, prefix + " failure reason", record.get("reason"))
 

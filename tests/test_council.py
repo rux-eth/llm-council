@@ -199,6 +199,7 @@ def run(fake, perms, models=None, chairman=CHAIRMAN, min_answers=3, **extra):
         transport=fake,
         rng=StubRng(perms) if perms is not None else None,
         clock=StubClock(),
+        reasoning_effort=None,
     )
     kwargs.update(extra)
     rendering = kwargs.pop("rendering", RENDERING)
@@ -1423,7 +1424,7 @@ TWO_MESSAGES = [{"role": "system", "content": SYSTEM_TEXT}, {"role": "user", "co
 class PromptBytesTests(unittest.TestCase):
     def caller(self, fake):
         return council.Caller(api_key=KEY, timeout=TIMEOUT, max_output_tokens=CAP,
-                              transport=fake, clock=StubClock())
+                              transport=fake, clock=StubClock(), reasoning_effort=None)
 
     def test_count_is_the_utf8_bytes_of_every_message(self):
         self.assertEqual(council.message_bytes(TWO_MESSAGES), 20)

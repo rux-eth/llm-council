@@ -35,13 +35,17 @@ PREFIX = "CLAUDE_PLUGIN_OPTION_"
 
 # Every setting this plugin declares, with its default, written out by hand
 # from the architecture's settings table.
+# The four model settings, the reasoning effort and the per-run limit are
+# those of the default preset, karpathy.
 EXPECTED_DEFAULTS = {
+    "preset": "karpathy",
     "council_models": (
-        "openai/gpt-6.2-astra", "google/gemini-4-argon",
-        "anthropic/claude-sonnet-5.5", "x-ai/grok-4.7",
+        "~openai/gpt-astra-latest", "~google/gemini-pro-latest",
+        "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest",
     ),
-    "chairman_model": "google/gemini-4-argon",
-    "checker_model": "google/gemini-4-argon",  # same as the chairman
+    "chairman_model": "~google/gemini-pro-latest",
+    "checker_model": "~google/gemini-pro-latest",  # the preset's checker
+    "reasoning_effort": None,  # karpathy sends none
     "checker_max_passes": 2,
     "confidence_high_agreement": 1.0,
     "confidence_medium_agreement": 0.75,
@@ -68,6 +72,8 @@ ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
 # One override per setting: the text as it arrives, and the value expected.
 OVERRIDES = {
+    "preset": ("balanced", "balanced"),
+    "reasoning_effort": ("high", "high"),
     "council_models": ("lab-a/one,lab-b/two,lab-e/five", ("lab-a/one", "lab-b/two", "lab-e/five")),
     "chairman_model": ("lab-c/three", "lab-c/three"),
     "checker_model": ("lab-d/four", "lab-d/four"),
@@ -271,12 +277,15 @@ class TestDefaultsAndOverrides(unittest.TestCase):
 
     def test_defaults_as_the_server_receives_them(self):
         # Unset options with a default arrive in the server as the default's text.
+        # Options without a default arrive as their unsubstituted text.
         loaded = load(
-            council_models="openai/gpt-6.2-astra,google/gemini-4-argon,"
-                           "anthropic/claude-sonnet-5.5,x-ai/grok-4.7",
-            chairman_model="google/gemini-4-argon",
+            preset="karpathy",
+            council_models="${user_config.council_models}",
+            chairman_model="${user_config.chairman_model}",
             checker_model="${user_config.checker_model}",
-            checker_max_passes="2", staleness_days="30", per_run_limit_usd="2",
+            reasoning_effort="${user_config.reasoning_effort}",
+            checker_max_passes="2", staleness_days="30",
+            per_run_limit_usd="${user_config.per_run_limit_usd}",
             confidence_high_agreement="1", confidence_medium_agreement="0.75",
             confidence_ranking_consensus="0.6666", confidence_ranking_min_voters="2",
             monthly_limit_usd="20", save_runs="true", runs_dir="~/.llm-council/runs",
@@ -315,9 +324,9 @@ class TestDefaultsAndOverrides(unittest.TestCase):
         self.assertIsNone(loaded.openrouter_api_key)
         self.assertIs(loaded.has_api_key, False)
 
-    def test_checker_follows_an_overridden_chairman(self):
+    def test_checker_stays_the_presets_under_an_overridden_chairman(self):
         loaded = load(chairman_model="lab-c/three")
-        self.assertEqual(loaded.checker_model, "lab-c/three")
+        self.assertEqual(loaded.checker_model, "~google/gemini-pro-latest")
 
     def test_min_answers_may_equal_the_lineup(self):
         loaded = load(council_models="lab/a,lab/b", min_answers="2")
@@ -523,9 +532,10 @@ class TestManifestAgreement(unittest.TestCase):
 
     def test_shipped_defaults_by_hand(self):
         options = load_manifest()["userConfig"]
-        self.assertEqual(options["council_models"]["default"], list(EXPECTED_DEFAULTS["council_models"]))
-        self.assertEqual(options["chairman_model"]["default"], "google/gemini-4-argon")
-        self.assertNotIn("default", options["checker_model"])
+        self.assertEqual(options["preset"]["default"], "karpathy")
+        for key in ("council_models", "chairman_model", "checker_model", "reasoning_effort",
+                    "per_run_limit_usd"):
+            self.assertNotIn("default", options[key])
         self.assertEqual(options["checker_max_passes"]["default"], 2)
         self.assertEqual(options["checker_max_passes"]["max"], 3)
         self.assertEqual(options["confidence_high_agreement"]["default"], 1.0)
@@ -534,7 +544,6 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["confidence_ranking_min_voters"]["default"], 2)
         self.assertEqual(options["confidence_ranking_min_voters"]["min"], 2)
         self.assertEqual(options["staleness_days"]["default"], 30)
-        self.assertEqual(options["per_run_limit_usd"]["default"], 2.0)
         self.assertEqual(options["monthly_limit_usd"]["default"], 20)
         self.assertIs(options["save_runs"]["default"], True)
         self.assertEqual(options["runs_dir"]["default"], "~/.llm-council/runs")
@@ -566,6 +575,29 @@ class TestManifestAgreement(unittest.TestCase):
                     self.assertTrue(spec[field].strip())
                     self.assertNotIn("—", spec[field])
 
+    def test_preset_options_and_their_descriptions(self):
+        manifest = load_manifest()
+        options = manifest["userConfig"]
+        self.assertEqual(list(options)[:2], ["openrouter_api_key", "preset"])
+        self.assertEqual(list(options).index("reasoning_effort"),
+                         list(options).index("checker_model") + 1)
+        self.assertEqual(options["preset"]["type"], "string")
+        self.assertEqual(options["preset"]["default"], "karpathy")
+        self.assertEqual(options["reasoning_effort"]["type"], "string")
+        self.assertNotIn("default", options["reasoning_effort"])
+        env_block = manifest["mcpServers"][SERVER_KEY]["env"]
+        self.assertEqual(env_block["CLAUDE_PLUGIN_OPTION_PRESET"], "${user_config.preset}")
+        self.assertEqual(env_block["CLAUDE_PLUGIN_OPTION_REASONING_EFFORT"],
+                         "${user_config.reasoning_effort}")
+        for key in ("council_models", "chairman_model", "checker_model", "reasoning_effort",
+                    "per_run_limit_usd"):
+            with self.subTest(key=key):
+                self.assertNotIn("default", options[key])
+                self.assertIn("empty value takes the preset's", options[key]["description"])
+        for name in ("budget", "balanced", "max", "karpathy"):
+            self.assertIn(name, options["preset"]["description"])
+        self.assertNotIn("chairman", options["checker_model"]["description"].lower())
+
     def test_descriptions_carry_the_needed_warnings(self):
         options = load_manifest()["userConfig"]
         self.assertIn("comma", options["council_models"]["description"])
@@ -576,16 +608,26 @@ class TestManifestAgreement(unittest.TestCase):
                     self.assertIn(phrase, text)
 
 
-# The whole number 2 is not scanned for. It equals the per-run limit, but it also
-# appears across backend/ as indents, counts and the smallest number of answers,
-# and those cannot be told apart from the limit. The limit written as a decimal
-# (2.0) is still caught. Only this one value is exempt.
-WHOLE_NUMBERS_NOT_SCANNED = {2}
+# The whole numbers 1, 2 and 3 are not scanned for. They equal per-run limits of
+# the presets, but they also appear across backend/ as counts, indents, steps and
+# the smallest number of answers, and those cannot be told apart from a limit.
+# A limit written as a decimal (1.0, 2.00, 3.0) is still caught, and so is the
+# monthly limit written as 20.
+WHOLE_NUMBERS_NOT_SCANNED = {1, 2, 3}
+
+
+def vendor_prefixes(model_ids):
+    """Each id's vendor prefix in both forms: "vendor/" and "~vendor/"."""
+    prefixes = set()
+    for model_id in model_ids:
+        vendor = model_id.split("/", 1)[0].lstrip("~")
+        prefixes.update({vendor + "/", "~" + vendor + "/"})
+    return prefixes
 
 
 def scan_for_hardcoding(source, model_ids, dollar_defaults):
     """Return (line, literal) for each literal that looks like a hardcoded setting."""
-    prefixes = {model_id.split("/", 1)[0] + "/" for model_id in model_ids}
+    prefixes = vendor_prefixes(model_ids)
     found = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Constant):
@@ -608,10 +650,41 @@ def scan_for_hardcoding(source, model_ids, dollar_defaults):
 
 class TestNoHardcodedSettings(unittest.TestCase):
     def defaults(self):
-        by_key = {s.key: s for s in config.SETTINGS}
-        model_ids = set(by_key["council_models"].default) | {by_key["chairman_model"].default}
-        dollars = {s.default for s in config.SETTINGS if s.key.endswith("_usd")}
+        """Every model id and every limit of the preset table, and the dollar
+        defaults of the settings."""
+        model_ids, dollars = set(), set()
+        for preset in config.PRESETS:
+            model_ids.update(preset.council_models)
+            model_ids.update((preset.chairman_model, preset.checker_model))
+            dollars.add(preset.per_run_limit_usd)
+        dollars.update(s.default for s in config.SETTINGS
+                       if s.key.endswith("_usd") and s.default is not None)
         return model_ids, dollars
+
+    def test_the_scan_draws_on_the_whole_table(self):
+        model_ids, dollars = self.defaults()
+        self.assertEqual(len(model_ids), 11)  # the 11 ids of the four presets
+        self.assertEqual(dollars, {1.0, 2.0, 3.0, 20.0})
+        self.assertEqual(vendor_prefixes(["~openai/gpt-x", "x-ai/grok-y"]),
+                         {"openai/", "~openai/", "x-ai/", "~x-ai/"})
+
+    def test_scanner_catches_preset_literals(self):
+        model_ids, dollars = self.defaults()
+        planted = (
+            'A = "~openai/gpt-astra-latest"\n'
+            'B = "x-ai/grok-4.3"\n'
+            'C = "~google/some-new-model"\n'
+            'D = "anthropic/some-new-model"\n'
+            'E = 1.0\n'
+            'F = 2.00\n'
+            'G = 3.0\n'
+            'H = 20\n'
+            'I = 1\n'
+            'J = 2\n'
+            'K = 3\n'
+        )
+        lines = sorted(line for line, _ in scan_for_hardcoding(planted, model_ids, dollars))
+        self.assertEqual(lines, [1, 2, 3, 4, 5, 6, 7, 8])
 
     def test_scanner_catches_planted_literals(self):
         model_ids, dollars = self.defaults()
@@ -691,7 +764,8 @@ def model_entries(*ids):
 class TestModelIdCheck(unittest.TestCase):
     def loaded(self, **values):
         base = {"council_models": "lab-a/one,lab-b/two,lab-c/three",
-                "chairman_model": "lab-b/two", "min_answers": "2"}
+                "chairman_model": "lab-b/two", "checker_model": "lab-b/two",
+                "min_answers": "2"}
         base.update(values)
         return load(**base)
 
@@ -768,7 +842,7 @@ class TestModelIdCheck(unittest.TestCase):
         listed = model_entries(*EXPECTED_DEFAULTS["council_models"])
         fake = fake_or.FakeOpenRouter().serve_model_list(listed[1:])
         check = self.run_check(loaded, fake)
-        self.assertEqual(check.missing, ("openai/gpt-6.2-astra",))
+        self.assertEqual(check.missing, ("~openai/gpt-astra-latest",))
 
 
 def tearDownModule():

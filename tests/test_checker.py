@@ -53,12 +53,13 @@ STATE_KEYS = {
 RECORD_KEYS = {
     "pass", "model", "status", "reason", "verdict", "stated_verdict", "gaps",
     "leading_language", "ignored_keys", "raw_reply", "usage", "cost",
-    "finish_reason", "failure", "prompt_bytes", "started_at", "finished_at",
+    "finish_reason", "failure", "served_model", "reasoning_tokens", "prompt_bytes",
+    "started_at", "finished_at",
 }
 SECOND_LOOK_KEYS = {
     "model", "status", "reason", "splits", "answer_labels", "ignored_keys",
-    "raw_reply", "usage", "cost", "finish_reason", "failure", "prompt_bytes",
-    "started_at", "finished_at",
+    "raw_reply", "usage", "cost", "finish_reason", "failure", "served_model",
+    "reasoning_tokens", "prompt_bytes", "started_at", "finished_at",
 }
 
 
@@ -109,13 +110,14 @@ def do_pass(fake, state=None, dont_know=(), limit=2, rendering=RENDERING, cap=CA
     return checker.run_pass(
         rendering, state=state, dont_know=dont_know, model=MODEL, pass_limit=limit,
         api_key=KEY, timeout=TIMEOUT, max_output_tokens=cap, transport=fake, clock=clock,
+        reasoning_effort=None,
     )
 
 
 def look(fake, answers, rendering=RENDERING, clock=CLOCK):
     return checker.second_look(
         rendering, answers, model=MODEL, api_key=KEY, timeout=TIMEOUT,
-        max_output_tokens=CAP, transport=fake, clock=clock,
+        max_output_tokens=CAP, transport=fake, clock=clock, reasoning_effort=None,
     )
 
 
@@ -741,7 +743,7 @@ class RequestTests(unittest.TestCase):
         with self.assertRaises((TypeError, ValueError)):
             checker.run_pass(RENDERING, state=None, model="", pass_limit=2, api_key=KEY,
                              timeout=TIMEOUT, max_output_tokens=CAP, transport=fake,
-                             clock=CLOCK)
+                             clock=CLOCK, reasoning_effort=None)
         self.assertEqual(fake.count("chat"), 0)
 
 
@@ -1205,7 +1207,7 @@ class UnexpectedErrorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checker.run_pass(RENDERING, model=MODEL, pass_limit=2, api_key="",
                              timeout=TIMEOUT, max_output_tokens=CAP, transport=fake,
-                             clock=CLOCK)
+                             clock=CLOCK, reasoning_effort=None)
         self.assertEqual(fake.count("chat"), 0)
 
     def test_transport_exception_in_the_second_look_is_recorded(self):
@@ -1452,7 +1454,7 @@ class CallFieldTests(unittest.TestCase):
     def test_clock_is_required_and_must_be_callable(self):
         fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient"))
         common = dict(model=MODEL, api_key=KEY, timeout=TIMEOUT, max_output_tokens=CAP,
-                      transport=fake)
+                      transport=fake, reasoning_effort=None)
         with self.assertRaises(TypeError):
             checker.run_pass(RENDERING, pass_limit=2, **common)
         with self.assertRaises(TypeError):

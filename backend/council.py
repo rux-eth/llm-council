@@ -70,9 +70,9 @@ RUN_RECORD_KEYS = (
     "valid_rankings", "chairman", "answer",
 )
 CALL_RECORD_KEYS = (
-    "index", "stage", "role", "model", "ok", "content", "finish_reason",
-    "truncated", "usage", "cost", "cost_known", "reasoning_details", "failure",
-    "reason", "prompt_bytes", "started_at", "finished_at",
+    "index", "stage", "role", "model", "served_model", "ok", "content", "finish_reason",
+    "truncated", "usage", "reasoning_tokens", "cost", "cost_known", "reasoning_details",
+    "failure", "reason", "prompt_bytes", "started_at", "finished_at",
 )
 
 # -- Labels ----------------------------------------------------------------
@@ -344,12 +344,14 @@ class Caller(object):
     batch starts. If `on_call_record` raises, the remaining records are still
     handed to it and the failure is kept in `callback_failures` (callable
     name, record index, exception type) for the run to stop on. The key is
-    held here and never recorded.
+    held here and never recorded. `reasoning_effort` (a level, or None for
+    none) goes with every call. A record's `model` is the requested id.
     """
 
     def __init__(self, *, api_key, timeout, max_output_tokens, transport, clock,
-                 on_call_record=None):
+                 reasoning_effort, on_call_record=None):
         self._api_key = api_key
+        self._reasoning_effort = reasoning_effort
         self._timeout = timeout
         self._max_output_tokens = max_output_tokens
         self._transport = transport
@@ -385,6 +387,7 @@ class Caller(object):
                 max_output_tokens=self._max_output_tokens,
                 transport=self._transport,
                 on_result=completed,
+                reasoning_effort=self._reasoning_effort,
             )
         finally:
             self.records.extend(pair[0] for pair in pairs if pair is not None)
@@ -399,11 +402,13 @@ class Caller(object):
             "stage": stage,
             "role": role,
             "model": call.model,
+            "served_model": data["served_model"],
             "ok": data["ok"],
             "content": data["content"],
             "finish_reason": data["finish_reason"],
             "truncated": data["finish_reason"] == FINISH_REASON_LENGTH,
             "usage": data["usage"],
+            "reasoning_tokens": data["reasoning_tokens"],
             "cost": data["cost"],
             "cost_known": data["cost"] is not None,
             "reasoning_details": data["reasoning_details"],
@@ -877,6 +882,7 @@ def run_council(
     transport: Any,
     rng: Any,
     clock: Callable[[], datetime.datetime],
+    reasoning_effort: Optional[str],
     unresolved_gaps: Optional[Sequence[Mapping]] = None,
     on_stage1_answers: Optional[Callable[[List[Dict[str, str]]], Any]] = None,
     on_call_record: Optional[Callable[[Dict[str, Any]], Any]] = None,
@@ -886,7 +892,8 @@ def run_council(
     `rendering` is `ContextPackage.rendering`, never the package (which holds
     the stance). `rng` needs `shuffle` (random.Random); it is called once for
     the labels, then once per reviewer in lineup order. `clock` returns a
-    timezone-aware datetime. `unresolved_gaps`: mappings with a string
+    timezone-aware datetime. `reasoning_effort` (required; None sends none)
+    goes with every call of the run. `unresolved_gaps`: mappings with a string
     `needed` and an optional string `why`; when given, the stage 1 and
     chairman prompts ask for a conditional answer. `on_stage1_answers`
     receives [{"label", "model", "text"}] after stage 1, before stage 2 (not
@@ -904,7 +911,8 @@ def run_council(
     models = _check_arguments(rendering, council_models, chairman_model, min_answers, transport, rng, clock)
     gaps = _check_gaps(unresolved_gaps)
     caller = Caller(api_key=api_key, timeout=timeout, max_output_tokens=max_output_tokens,
-                    transport=transport, clock=clock, on_call_record=on_call_record)
+                    transport=transport, clock=clock, reasoning_effort=reasoning_effort,
+                    on_call_record=on_call_record)
     record = {
         "status": None,
         "stop_reason": None,

@@ -72,6 +72,14 @@ CAP_FIELD = "max_tokens"
 # parse, and a second cap field such as `max_completion_tokens` could override
 # `max_output_tokens`.
 EXTRA_BODY_ALLOWED_FIELDS = frozenset({"response_format"})
+# The reasoning effort is sent as {"reasoning": {"effort": <level>}}, set by
+# this module only; `extra_body` may not set it.
+REASONING_FIELD = "reasoning"
+REASONING_EFFORT_FIELD = "effort"
+# Where a response reports the model that served it, and its reasoning tokens.
+SERVED_MODEL_FIELD = "model"
+COMPLETION_DETAILS_FIELD = "completion_tokens_details"
+REASONING_TOKENS_FIELD = "reasoning_tokens"
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_PREFIX = "Bearer "
 CONTENT_TYPE_HEADER = "Content-Type"
@@ -152,6 +160,9 @@ class ChatResult:
     """One chat completion. `ok` is True only with non-empty text content.
 
     `cost` is OpenRouter's `usage.cost` (credits) or None when unknown.
+    `model` is the id requested. `served_model` is the id the response says
+    served the call (text from outside), or None. `reasoning_tokens` is
+    `usage.completion_tokens_details.reasoning_tokens`, or None when unknown.
     """
 
     model: str
@@ -162,6 +173,8 @@ class ChatResult:
     cost: Optional[float]
     reasoning_details: Any
     failure: Optional[Failure]
+    served_model: Optional[str] = None
+    reasoning_tokens: Optional[int] = None
 
     @property
     def cost_known(self):
@@ -561,6 +574,26 @@ def _cost_from(usage):
     return value
 
 
+def _served_model_from(obj):
+    """The response's `model` when it is non-empty text; else None."""
+    value = obj.get(SERVED_MODEL_FIELD)
+    return value if isinstance(value, str) and value else None
+
+
+def _reasoning_tokens_from(usage):
+    """`usage.completion_tokens_details.reasoning_tokens` when it is a whole
+    number of 0 or more; else None (unknown, never 0)."""
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get(COMPLETION_DETAILS_FIELD)
+    if not isinstance(details, dict):
+        return None
+    value = details.get(REASONING_TOKENS_FIELD)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _chat_from_response(model, response, secret):
     parsed_ok, data = _parse_json(response.body)
     obj = data if isinstance(data, dict) else {}
@@ -588,6 +621,8 @@ def _chat_from_response(model, response, secret):
             cost=_cost_from(usage),
             reasoning_details=reasoning_details,
             failure=failure,
+            served_model=_served_model_from(obj),
+            reasoning_tokens=_reasoning_tokens_from(usage),
         )
 
     if response.status != HTTP_OK:
@@ -722,7 +757,14 @@ def _check_timeout(timeout):
         raise ValueError("timeout must be a positive, finite number of seconds")
 
 
-def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body):
+def _check_reasoning_effort(reasoning_effort):
+    if reasoning_effort is None:
+        return
+    if not isinstance(reasoning_effort, str) or not reasoning_effort:
+        raise ValueError("reasoning_effort must be None or a non-empty string")
+
+
+def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body, reasoning_effort=None):
     # Messages here never include the key itself.
     if not isinstance(api_key, str) or not api_key:
         raise ValueError("api_key must be a non-empty string")
@@ -736,6 +778,7 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body):
             raise ValueError("max_output_tokens must be a whole number or None")
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be positive")
+    _check_reasoning_effort(reasoning_effort)
     if extra_body is None:
         return None
     if not isinstance(extra_body, collections.abc.Mapping):
@@ -772,21 +815,27 @@ def chat_completion(
     timeout: float,
     max_output_tokens: Optional[int],
     transport: Any,
-    extra_body: Optional[Mapping[str, Any]] = None
+    extra_body: Optional[Mapping[str, Any]] = None,
+    reasoning_effort: Optional[str] = None
 ) -> ChatResult:
     """One chat completion for one model. Never raises for a failed call.
 
     `max_output_tokens=None` sends no cap; an int is sent as `max_tokens`.
     `extra_body` is the only way to add request fields: a mapping whose names
     must all be in EXTRA_BODY_ALLOWED_FIELDS (only `response_format`).
+    `reasoning_effort=None` sends no reasoning field; a level is sent as
+    `"reasoning": {"effort": <level>}`.
     The key must be ASCII.
     Invalid arguments, including messages or fields that cannot be encoded
     as JSON, raise ValueError before any request is sent.
     """
-    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
+    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body,
+                                   reasoning_effort)
     payload = {MODEL_FIELD: model, MESSAGES_FIELD: list(messages)}
     if max_output_tokens is not None:
         payload[CAP_FIELD] = max_output_tokens
+    if reasoning_effort is not None:
+        payload[REASONING_FIELD] = {REASONING_EFFORT_FIELD: reasoning_effort}
     if fields:
         payload.update(fields)
     headers = {
@@ -811,12 +860,14 @@ def chat_completion(
     return _scrub(result, api_key)
 
 
-def _isolated_call(pair, api_key, timeout, max_output_tokens, transport, extra_body):
+def _isolated_call(pair, api_key, timeout, max_output_tokens, transport, extra_body,
+                   reasoning_effort):
     """One call of a batch: an unexpected exception becomes this call's failure."""
     try:
         return chat_completion(
             pair.model, pair.messages, api_key=api_key, timeout=timeout,
             max_output_tokens=max_output_tokens, transport=transport, extra_body=extra_body,
+            reasoning_effort=reasoning_effort,
         )
     except Exception as exc:
         failure = Failure(
@@ -846,7 +897,8 @@ def chat_completions_batch(
     max_output_tokens: Optional[int],
     transport: Any,
     extra_body: Optional[Mapping[str, Any]] = None,
-    on_result: Optional[Callable[[int, ChatResult], Any]] = None
+    on_result: Optional[Callable[[int, ChatResult], Any]] = None,
+    reasoning_effort: Optional[str] = None
 ) -> List[ChatResult]:
     """Several chat completions at once, one thread per call.
 
@@ -873,13 +925,15 @@ def chat_completions_batch(
         if not isinstance(model, str) or not model:
             raise ValueError("each call needs a non-empty model id")
         pairs.append(ChatCall(model, list(messages)))
-    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body)
+    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body,
+                                   reasoning_effort)
     if not pairs:
         return []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(pairs)) as pool:
         futures = [
             pool.submit(
                 _isolated_call, pair, api_key, timeout, max_output_tokens, transport, fields,
+                reasoning_effort,
             )
             for pair in pairs
         ]
@@ -915,7 +969,8 @@ def chat_completions_parallel(
     timeout: float,
     max_output_tokens: Optional[int],
     transport: Any,
-    extra_body: Optional[Mapping[str, Any]] = None
+    extra_body: Optional[Mapping[str, Any]] = None,
+    reasoning_effort: Optional[str] = None
 ) -> List[ChatResult]:
     """Convenience form of `chat_completions_batch`: the same messages to each model.
 
@@ -924,7 +979,7 @@ def chat_completions_parallel(
     return chat_completions_batch(
         [ChatCall(model, messages) for model in models],
         api_key=api_key, timeout=timeout, max_output_tokens=max_output_tokens,
-        transport=transport, extra_body=extra_body,
+        transport=transport, extra_body=extra_body, reasoning_effort=reasoning_effort,
     )
 
 

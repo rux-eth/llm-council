@@ -126,18 +126,40 @@ KEY_LENGTH_SENTENCE = re.compile(r"key shorter than ([0-9]+) characters")
 CENT = decimal.Decimal("0.01")
 REACH_STEP = 1000
 
-# Prices of the four default models on OpenRouter's list of 2026-11-25, in
-# US dollars per token: $8 and $40 per million for the first, $2 and $10 for
-# the next two (one of them also the chairman and the checker), $2 and $6 for
-# the last. The test checks the ids against the shipped defaults, so a
-# changed default model makes it fail by name rather than estimate wrongly.
-PRICE_FIXTURE = (
-    {"id": "openai/gpt-6.2-astra", "pricing": {"prompt": "0.000008", "completion": "0.00004"}},
-    {"id": "google/gemini-4-argon", "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
-    {"id": "anthropic/claude-sonnet-5.5",
-     "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
-    {"id": "x-ai/grok-4.7", "pricing": {"prompt": "0.000002", "completion": "0.000006"}},
-)
+# Prices of the 11 models of the four presets on OpenRouter's list of
+# 2026-11-28, in US dollars per token (prompt, completion). The default
+# preset's four: $8 and $40 per million for the first, $2 and $10 for the next
+# two (one of them also the chairman and the checker), $2 and $6 for the last.
+# A test checks the default lineup against ids written by hand, so a changed
+# default model makes it fail by name rather than estimate wrongly.
+PRICE_FIXTURE = tuple({"id": model_id, "pricing": {"prompt": prompt, "completion": completion}}
+                      for model_id, prompt, completion in (
+    ("~openai/gpt-astra-latest", "0.000008", "0.00004"),
+    ("~google/gemini-pro-latest", "0.000002", "0.00001"),
+    ("~anthropic/claude-sonnet-latest", "0.000002", "0.00001"),
+    ("~x-ai/grok-latest", "0.000002", "0.000006"),
+    ("~openai/gpt-luna-latest", "0.0000001", "0.0000005"),
+    ("~anthropic/claude-haiku-latest", "0.0000001", "0.0000005"),
+    ("google/gemini-3.5-flash-lite", "0.0000003", "0.0000025"),
+    ("x-ai/grok-4.3", "0.00000125", "0.0000025"),
+    ("~openai/gpt-sol-latest", "0.000002", "0.00001"),
+    ("~anthropic/claude-opus-latest", "0.000004", "0.00002"),
+    ("~anthropic/claude-fable-latest", "0.000008", "0.00004"),
+))
+DEFAULT_LINEUP_IDS = {"~openai/gpt-astra-latest", "~google/gemini-pro-latest",
+                      "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"}
+
+# The presets section: one row per preset with its members in call order, its
+# chairman, checker, reasoning effort, per-run limit, and its estimate for a
+# package of PRESET_PACKAGE_BYTES, typical and with every call at its cap.
+PRESETS_HEADING = "## Presets"
+PRESET_PACKAGE_BYTES = 2000
+PRESET_COLUMNS = 8
+NO_EFFORT_CELL = "not sent"
+# The settings a preset governs, and the one default cell they all show.
+GOVERNED_KEYS = ("council_models", "chairman_model", "checker_model", "reasoning_effort",
+                 "per_run_limit_usd")
+GOVERNED_CELL = "the preset's"
 
 # The settings table's Allowed column, and the bounds it states for a
 # numeric setting. After the bounds a cell may add a clause in words, after a
@@ -199,6 +221,17 @@ REQUIRED_STATEMENTS = (
     ("## The permission prompt", "the short form `/council` has been seen to"),
     ("## Saved runs and the spend ledger", "At the default `runs_dir` and `ledger_path`"),
     ("## Using it", "in one of three sessions"),
+    ("## Presets", "The `budget` and `max` lineups are best guesses, with no measurement "
+                   "behind them."),
+    ("## Presets", "Alias ids, the ones that start with `~`, follow new releases, so the model "
+                   "behind an alias and its price can change without notice."),
+    ("## Presets", "To pin a model, put exact ids into the model settings; the details of a "
+                   "saved run show the id each call was served by."),
+    ("## Presets", "The `karpathy` preset sends no reasoning effort."),
+    ("## Presets", "An unset `checker_model` is the preset's checker, so the context package "
+                   "goes to that model's vendor even when you changed the other models."),
+    ("## Presets", "The estimate does not change with the reasoning effort, and a higher "
+                   "effort can cost more than the estimate."),
 )
 FLAT_STATEMENTS = (
     "and so does the short form `/council`",
@@ -426,7 +459,7 @@ def settings_problems(root):
         if key not in rows:
             problems.append("the settings table does not list %s" % key)
             continue
-        expected = default_cell(spec)
+        expected = GOVERNED_CELL if key in GOVERNED_KEYS else default_cell(spec)
         if len(rows[key]) < 2 or rows[key][1] != expected:
             problems.append("the settings table gives %s the default %r, but the manifest's "
                             "is %r" % (key, rows[key][1] if len(rows[key]) > 1 else None, expected))
@@ -437,7 +470,9 @@ def settings_problems(root):
 
 
 def shipped_defaults():
-    return {setting.key: setting.default for setting in config.SETTINGS}
+    """Every setting's value in a config loaded from an empty environment."""
+    loaded = config.load_config({"HOME": "/home/example"})
+    return {setting.key: getattr(loaded, setting.key) for setting in config.SETTINGS}
 
 
 def estimate_at(defaults, package_bytes, models=PRICE_FIXTURE):
@@ -573,7 +608,7 @@ def prose_figure_problems(text, manifest):
     stated = set()
     for key, figure in PROSE_DEFAULT.findall(plain):
         stated.add(key)
-        default = (options.get(key) or {}).get("default")
+        default = shipped_defaults().get(key)
         if default is None or decimal.Decimal(figure.replace(",", "")) != decimal.Decimal(
                 str(default)):
             problems.append("the README gives %s the default %s, but the manifest's is %r"
@@ -586,6 +621,46 @@ def prose_figure_problems(text, manifest):
     for key in PROSE_DEFAULTS_STATED:
         if key not in stated:
             problems.append("the README's prose does not state the default of %s" % key)
+    return problems
+
+
+def preset_values(preset):
+    return {"council_models": preset.council_models, "chairman_model": preset.chairman_model,
+            "checker_model": preset.checker_model, "reasoning_effort": preset.reasoning_effort,
+            "per_run_limit_usd": preset.per_run_limit_usd}
+
+
+def preset_table_problems(text, presets, defaults):
+    """The README's preset table against the code's table, cell by cell."""
+    section = readme_sections(text).get(PRESETS_HEADING)
+    if section is None:
+        return ["the README has no presets section"]
+    rows = {}
+    for cells in table_rows(section):
+        rows[cells[0].strip("`")] = cells
+    problems = []
+    if sorted(rows) != sorted(preset.name for preset in presets):
+        problems.append("the README's preset table lists %s, not the code's presets"
+                        % ", ".join(sorted(rows)))
+    for preset in presets:
+        cells = rows.get(preset.name)
+        if cells is None:
+            continue
+        values = dict(defaults, **preset_values(preset))
+        estimate = estimate_at(values, PRESET_PACKAGE_BYTES)
+        expected = [
+            "`%s`" % preset.name,
+            ", ".join("`%s`" % model_id for model_id in preset.council_models),
+            "`%s`" % preset.chairman_model,
+            "`%s`" % preset.checker_model,
+            "`%s`" % preset.reasoning_effort if preset.reasoning_effort else NO_EFFORT_CELL,
+            "$" + to_cents(decimal.Decimal(repr(preset.per_run_limit_usd))),
+            "$" + to_cents(estimate.total),
+            "$" + to_cents(estimate.total_at_cap),
+        ]
+        if cells != expected:
+            problems.append("the README's row for %s is %r, but the code gives %r"
+                            % (preset.name, cells, expected))
     return problems
 
 
@@ -838,7 +913,10 @@ class TestSettingsTable(ScratchCase):
         rows = {cells[0]: cells for cells in table_rows(
             readme_sections(read_text(REPO_ROOT, README_FILE))[SETTINGS_HEADING])}
         self.assertEqual(rows["`openrouter_api_key`"][1], "none (required)")
-        self.assertEqual(rows["`checker_model`"][1], "empty")
+        self.assertEqual(rows["`checker_model`"][1], "the preset's")
+        self.assertEqual(rows["`preset`"][1], "`karpathy`")
+        for key in GOVERNED_KEYS:
+            self.assertEqual(rows["`%s`" % key][1], "the preset's")
 
     def test_setting_added_to_the_manifest_only_is_caught(self):
         self.assert_plant_fails(settings_problems, lambda r: edit_json(
@@ -872,9 +950,9 @@ class TestCostFigures(unittest.TestCase):
         # x 66e-6 + 4 x 8000 x 10e-6 = 1.056 + 0.32 = 1.376; total 1.500884.
         estimate = costs.estimate_run(
             package_bytes=2000,
-            council_models=("openai/gpt-6.2-astra", "google/gemini-4-argon",
-                            "anthropic/claude-sonnet-5.5", "x-ai/grok-4.7"),
-            chairman_model="google/gemini-4-argon", checker_model="google/gemini-4-argon",
+            council_models=("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
+                            "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
+            chairman_model="~google/gemini-pro-latest", checker_model="~google/gemini-pro-latest",
             checker_max_passes=2, models=list(PRICE_FIXTURE), max_output_tokens=8000,
             answer_tokens=1500, reasoning_multiplier=3, bytes_per_token=4,
             prompt_overhead_bytes={"answer": 440, "review": 1023, "chairman": 1569,
@@ -885,8 +963,11 @@ class TestCostFigures(unittest.TestCase):
 
     def test_the_price_fixture_covers_the_shipped_models(self):
         defaults = shipped_defaults()
-        wanted = set(defaults["council_models"]) | {defaults["chairman_model"]}
-        self.assertEqual(wanted, set(entry["id"] for entry in PRICE_FIXTURE))
+        wanted = set(defaults["council_models"]) | {defaults["chairman_model"],
+                                                    defaults["checker_model"]}
+        self.assertEqual(wanted, DEFAULT_LINEUP_IDS)
+        self.assertLessEqual(wanted, set(entry["id"] for entry in PRICE_FIXTURE))
+        self.assertEqual(len(PRICE_FIXTURE), 11)
 
     def test_the_readme_figures_equal_the_estimate(self):
         self.assertEqual(cost_problems(read_text(REPO_ROOT, README_FILE), shipped_defaults()), [])
@@ -1107,7 +1188,7 @@ class TestReadmeFigures(unittest.TestCase):
         for old, new in (("| `600` | 30 to 3600 |", "| `600` | 30 to 7200 |"),
                          ("| `3` | 2 to the number", "| `3` | 2 to 5, the number"),
                          ("| `2` | 2 or more |", "| `2` | 3 or more |"),
-                         ("| `2.0` | above 0 |", "| `2.0` | above 1 |"),
+                         ("| the preset's | above 0 |", "| the preset's | above 1 |"),
                          ("| `0.75` | above 0.5, at most 1 |", "| `0.75` | above 0.5, at most 2 |"),
                          ("| `2` | 1 to 3 |", "| `2` | 1 to 3, or 4 |")):
             with self.subTest(plant=new):
@@ -1202,6 +1283,38 @@ class TestReadmeStatements(unittest.TestCase):
         for phrase in FLAT_STATEMENTS:
             with self.subTest(phrase=phrase):
                 self.assertNotEqual(statement_problems(readme_text() + "\n" + phrase + "\n"), [])
+
+
+class TestPresetTable(unittest.TestCase):
+    def test_the_repository_passes(self):
+        self.assertEqual(preset_table_problems(readme_text(), config.PRESETS, shipped_defaults()),
+                         [])
+
+    def test_the_default_preset_estimates_by_hand(self):
+        # karpathy at 2,000 bytes is the shipped estimate: $0.90 and $1.50.
+        row = [cells for cells in table_rows(readme_sections(readme_text())[PRESETS_HEADING])
+               if cells[0] == "`karpathy`"][0]
+        self.assertEqual(row[6:], ["$0.90", "$1.50"])
+
+    def test_a_member_changed_in_the_readme_only_is_caught(self):
+        planted = changed(readme_text(), "`x-ai/grok-4.3`", "`x-ai/grok-4.2`")
+        self.assertNotEqual(preset_table_problems(planted, config.PRESETS, shipped_defaults()), [])
+
+    def test_a_limit_changed_in_the_code_only_is_caught(self):
+        import dataclasses
+        presets = tuple(dataclasses.replace(p, per_run_limit_usd=4.0) if p.name == "max" else p
+                        for p in config.PRESETS)
+        self.assertNotEqual(preset_table_problems(readme_text(), presets, shipped_defaults()), [])
+
+    def test_the_default_preset_changed_in_the_code_only_is_caught(self):
+        balanced = [p for p in config.PRESETS if p.name == "balanced"][0]
+        defaults = dict(shipped_defaults(), preset="balanced", **preset_values(balanced))
+        self.assertNotEqual(cost_problems(readme_text(), defaults), [])
+
+    def test_a_row_missing_is_caught(self):
+        lines = [line for line in readme_text().split("\n") if not line.startswith("| `max` |")]
+        self.assertNotEqual(preset_table_problems("\n".join(lines), config.PRESETS,
+                                                  shipped_defaults()), [])
 
 
 if __name__ == "__main__":

@@ -18,28 +18,32 @@
       "sensitive": true,
       "required": true
     },
+    "preset": {
+      "type": "string",
+      "title": "Preset",
+      "description": "The named lineup that supplies the council models, the chairman, the checker, the reasoning effort and the per-run limit for any of those settings left empty: budget, balanced, max or karpathy, written in lower case. The budget and max lineups are best guesses.",
+      "default": "karpathy"
+    },
     "council_models": {
       "type": "string",
       "title": "Council models",
-      "description": "OpenRouter model ids that answer and rank each other. A model id cannot contain a comma.",
-      "multiple": true,
-      "default": [
-        "openai/gpt-6.2-astra",
-        "google/gemini-4-argon",
-        "anthropic/claude-sonnet-5.5",
-        "x-ai/grok-4.7"
-      ]
+      "description": "OpenRouter model ids that answer and rank each other. A model id cannot contain a comma. An empty value takes the preset's.",
+      "multiple": true
     },
     "chairman_model": {
       "type": "string",
       "title": "Chairman model",
-      "description": "OpenRouter model id that writes the final answer.",
-      "default": "google/gemini-4-argon"
+      "description": "OpenRouter model id that writes the final answer. An empty value takes the preset's."
     },
     "checker_model": {
       "type": "string",
       "title": "Checker model",
-      "description": "OpenRouter model id that checks the context before a run. Leave it empty to use the chairman model."
+      "description": "OpenRouter model id that checks the context before a run. An empty value takes the preset's."
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "title": "Reasoning effort",
+      "description": "The reasoning effort sent with every model call, as one word that every configured model lists on OpenRouter, such as low, medium or high. An empty value takes the preset's. The karpathy preset sends none."
     },
     "checker_max_passes": {
       "type": "number",
@@ -90,8 +94,7 @@
     "per_run_limit_usd": {
       "type": "number",
       "title": "Spending limit per run (USD)",
-      "description": "A run stops before it would spend more than this many US dollars. It must be greater than 0.",
-      "default": 2.0,
+      "description": "A run stops before it would spend more than this many US dollars. It must be greater than 0. An empty value takes the preset's.",
       "min": 0
     },
     "monthly_limit_usd": {
@@ -201,9 +204,11 @@
       ],
       "env": {
         "CLAUDE_PLUGIN_OPTION_OPENROUTER_API_KEY": "${user_config.openrouter_api_key}",
+        "CLAUDE_PLUGIN_OPTION_PRESET": "${user_config.preset}",
         "CLAUDE_PLUGIN_OPTION_COUNCIL_MODELS": "${user_config.council_models}",
         "CLAUDE_PLUGIN_OPTION_CHAIRMAN_MODEL": "${user_config.chairman_model}",
         "CLAUDE_PLUGIN_OPTION_CHECKER_MODEL": "${user_config.checker_model}",
+        "CLAUDE_PLUGIN_OPTION_REASONING_EFFORT": "${user_config.reasoning_effort}",
         "CLAUDE_PLUGIN_OPTION_CHECKER_MAX_PASSES": "${user_config.checker_max_passes}",
         "CLAUDE_PLUGIN_OPTION_CONFIDENCE_HIGH_AGREEMENT": "${user_config.confidence_high_agreement}",
         "CLAUDE_PLUGIN_OPTION_CONFIDENCE_MEDIUM_AGREEMENT": "${user_config.confidence_medium_agreement}",

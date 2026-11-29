@@ -93,6 +93,7 @@ class Wired(object):
         self.env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp,
                     "CLAUDE_PLUGIN_DATA": self.data, server_tests.LOG_ENV: self.protocol_log}
         opts = {"council_models": ",".join(MEMBERS), "chairman_model": CHAIRMAN,
+                "checker_model": CHAIRMAN,
                 "runs_dir": self.runs_dir, "ledger_path": self.ledger, "openrouter_api_key": key}
         opts.update(options or {})
         for name, value in opts.items():
@@ -441,6 +442,17 @@ class TestSettingsFailure(unittest.TestCase):
         self.assertTrue(error)
         self.assertTrue(text.startswith(SERVER.DETAILS_SETTINGS_FAILED_MESSAGE + " "), text)
         self.assertIn("per_run_limit_usd", text)
+        self.assertEqual(w.requests(), [])
+
+    def test_unknown_preset_is_refused_before_any_request(self):
+        w = Wired(self, options={"preset": "Turbo-Lineup-9"}).initialize()
+        error, text = w.call(1, START, {"package": package()}, tool_use_id="toolu_preset1")
+        self.assertTrue(error)
+        self.assertTrue(text.startswith(gate.REFUSE_SETTINGS), text)
+        for word in ("preset", "budget", "balanced", "max", "karpathy"):
+            self.assertIn(word, text)
+        self.assertNotIn("Turbo-Lineup-9", text)
+        self.assertNotIn(KEY, text)
         self.assertEqual(w.requests(), [])
 
     def test_details_answers_with_the_key_unset(self):

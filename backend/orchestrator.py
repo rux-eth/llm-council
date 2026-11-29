@@ -350,6 +350,9 @@ class Orchestrator(object):
         ids = config.check_model_ids(cfg, listing)
         if not ids.ok:
             return _refused(ids.message)
+        effort = config.check_reasoning_effort(cfg, ids.models)
+        if not effort.ok:
+            return _refused(effort.message)
         pass_limit = cfg.checker_max_passes
         estimate = self._estimate(cfg, pkg, ids.models, pass_limit)
         limits = self._limits(cfg, estimate)
@@ -513,6 +516,7 @@ class Orchestrator(object):
                 transport=call.watch,
                 rng=self.rng,
                 clock=self.clock,
+                reasoning_effort=cfg.reasoning_effort,
                 unresolved_gaps=run.checker_state["unresolved"],
                 on_stage1_answers=lambda answers: self._on_stage1_answers(
                     cfg, call, live, run_id, answers),
@@ -582,7 +586,8 @@ class Orchestrator(object):
                 [(answer["label"], answer["text"]) for answer in answers],
                 model=cfg.checker_model, api_key=cfg.openrouter_api_key,
                 timeout=cfg.request_timeout_seconds, max_output_tokens=cfg.max_output_tokens,
-                transport=call.watch, clock=self.clock)
+                transport=call.watch, clock=self.clock,
+                reasoning_effort=cfg.reasoning_effort)
             live.checker_state = checker.attach_second_look(live.checker_state, result)
         except Exception as exc:
             call.add(STEP_FAULT_MESSAGE.format(step=STEP_SECOND_LOOK,
@@ -655,7 +660,7 @@ class Orchestrator(object):
             pkg.rendering, state=state, dont_know=dont_know, model=cfg.checker_model,
             pass_limit=pass_limit, api_key=cfg.openrouter_api_key,
             timeout=cfg.request_timeout_seconds, max_output_tokens=cfg.max_output_tokens,
-            transport=call.watch, clock=self.clock)
+            transport=call.watch, clock=self.clock, reasoning_effort=cfg.reasoning_effort)
 
     def _ledger(self, cfg, call, record, estimate, kind, model):
         try:

@@ -391,6 +391,14 @@ class TestMalformedAndSettings(HookCase):
         self.assertIn("ticket_lifetime_seconds", text)
         self.assertIn("must be from 30 to 3600", text)
 
+    def test_unknown_preset_denies_with_the_preset_sentence(self):
+        text = self.assert_denied(pre_input(START), None, self.env(preset="Turbo-Lineup-9"))
+        self.assertTrue(text.startswith(gate.REASON_SETTINGS + " "), text)
+        for word in ("preset", "budget", "balanced", "max", "karpathy"):
+            self.assertIn(word, text)
+        self.assertNotIn("Turbo-Lineup-9", text)
+        self.assertNotIn(FAKE_KEY, text)
+
     def test_permission_mode(self):
         payload = pre_input(START)
         del payload["permission_mode"]

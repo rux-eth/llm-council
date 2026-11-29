@@ -588,7 +588,7 @@ class TestKeyGuard(Folder):
         record = council.run_council(
             "QUESTION\nQ?", council_models=[M_A, M_B], chairman_model=M_B, min_answers=2,
             api_key=secret, timeout=5.0, max_output_tokens=50, transport=fake,
-            rng=random.Random(3), clock=Clock())
+            rng=random.Random(3), clock=Clock(), reasoning_effort=None)
         self.assertEqual(record["status"], "stopped_below_min_answers")
         record["dropped"][0]["reason"] = "The key " + secret + " was refused."
         return dict(council=record, settings={"chairman_model": M_B, "note": "key=" + secret})
@@ -902,6 +902,7 @@ EXPECTED = {
         "Section: overview\n"
         "Saved at 2026-11-24T15:32:00Z.\n"
         "phase:\n> finished\n"
+        "This saved run does not record a preset or a reasoning effort.\n"
         "council status:\n> complete\n"
         "stop reason: none\n"
         "council models:\n> lab-one/model-alpha\n> lab-two/model-beta\n"
@@ -1000,51 +1001,65 @@ EXPECTED = {
     "costs": (
         "Section: costs\n"
         "checker pass 1 model:\n> lab-three/model-gamma\n"
+        "checker pass 1 served model: unknown\n"
         "checker pass 1 cost: 0.002\n"
         "checker pass 1 prompt tokens: 40\n"
         "checker pass 1 completion tokens: 5\n"
         "checker pass 1 total tokens: 45\n"
+        "checker pass 1 reasoning tokens: unknown\n"
         "second look model:\n> lab-three/model-gamma\n"
+        "second look served model: unknown\n"
         "second look cost: unknown\n"
         "second look prompt tokens: unknown\n"
         "second look completion tokens: unknown\n"
         "second look total tokens: unknown\n"
+        "second look reasoning tokens: unknown\n"
         "council call 1 stage: 1\n"
         "council call 1 role:\n> member\n"
         "council call 1 model:\n> lab-one/model-alpha\n"
+        "council call 1 served model: unknown\n"
         "council call 1 cost: 0.01\n"
         "council call 1 prompt tokens: 10\n"
         "council call 1 completion tokens: 20\n"
         "council call 1 total tokens: 30\n"
+        "council call 1 reasoning tokens: unknown\n"
         "council call 2 stage: 1\n"
         "council call 2 role:\n> member\n"
         "council call 2 model:\n> lab-two/model-beta\n"
+        "council call 2 served model: unknown\n"
         "council call 2 cost: unknown\n"
         "council call 2 prompt tokens: 10\n"
         "council call 2 completion tokens: 20\n"
         "council call 2 total tokens: 30\n"
+        "council call 2 reasoning tokens: unknown\n"
         "council call 3 stage: 2\n"
         "council call 3 role:\n> reviewer\n"
         "council call 3 model:\n> lab-one/model-alpha\n"
+        "council call 3 served model: unknown\n"
         "council call 3 cost: 0.1\n"
         "council call 3 prompt tokens: 10\n"
         "council call 3 completion tokens: 20\n"
         "council call 3 total tokens: 30\n"
+        "council call 3 reasoning tokens: unknown\n"
         "council call 4 stage: 2\n"
         "council call 4 role:\n> reviewer\n"
         "council call 4 model:\n> lab-two/model-beta\n"
+        "council call 4 served model: unknown\n"
         "council call 4 cost: unknown\n"
         "council call 4 prompt tokens: unknown\n"
         "council call 4 completion tokens: unknown\n"
         "council call 4 total tokens: unknown\n"
+        "council call 4 reasoning tokens: unknown\n"
         "council call 4 failure reason:\n> synthetic failure.\n"
         "council call 5 stage: 3\n"
         "council call 5 role:\n> chairman\n"
         "council call 5 model:\n> lab-two/model-beta\n"
+        "council call 5 served model: unknown\n"
         "council call 5 cost: 0.5\n"
         "council call 5 prompt tokens: 100\n"
         "council call 5 completion tokens: 200\n"
         "council call 5 total tokens: 300\n"
+        "council call 5 reasoning tokens: unknown\n"
         "run total calls: 5\n"
         "run total known cost:\n> 0.61\n"
         "run total calls with no reported cost: 2\n"
@@ -1467,10 +1482,12 @@ class TestSecondLookNotRun(Folder):
             "cost": 0.3, "finish_reason": None, "failure": None}
         self.assertTrue(self.save(checker=state).saved)
         rows = ("second look model:\n> lab-three/model-gamma\n"
+                "second look served model: unknown\n"
                 "second look cost: unknown\n"
                 "second look prompt tokens: unknown\n"
                 "second look completion tokens: unknown\n"
-                "second look total tokens: unknown\n")
+                "second look total tokens: unknown\n"
+                "second look reasoning tokens: unknown\n")
         self.assertIn(rows, EXPECTED["costs"])
         self.assertEqual(self.details("costs"), HEADER + EXPECTED["costs"].replace(rows, ""))
 
@@ -1546,7 +1563,7 @@ def run_two(fake, **extra):
     return council.run_council(
         "QUESTION\nQ?", council_models=[M_A, M_B], chairman_model=M_B, min_answers=2,
         api_key=KEY, timeout=5.0, max_output_tokens=50, transport=fake,
-        rng=random.Random(3), clock=Clock(), **extra)
+        rng=random.Random(3), clock=Clock(), reasoning_effort=None, **extra)
 
 
 
