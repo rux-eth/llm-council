@@ -130,10 +130,8 @@ LINE_GAPS = ("Gaps found in this pass: {count}. Each is quoted below with the nu
 LINE_NO_GAPS = "Gaps found in this pass: none."
 LINE_SUFFICIENT = ("The checker found the context sufficient, so nothing is to be asked of "
                    "the user; the next step is council_run.")
-LINE_OPEN = "Blocking gaps still open: {count}, the gaps numbered {numbers} above."
-LINE_OPEN_NONE = "Blocking gaps still open: none."
-LINE_NOTES = ("Notes, gaps that are not blocking and are never asked: {count}, the gaps "
-              "numbered {numbers} above.")
+LINE_OPEN = "Gaps still open: {count}, the gaps numbered {numbers} above, the most pressing first."
+LINE_OPEN_NONE = "Gaps still open: none."
 LINE_DONT_KNOW = ("Gaps the user does not know, closed for the rest of the run: {count}; each "
                   "is quoted below.")
 LINE_LEADING = "Leading language found in this pass: {count} entries, quoted below."
@@ -157,7 +155,7 @@ LINE_SAVED = "Saved run: {path}"
 UNKNOWN_VALUE = "unknown"
 
 HEADING_ANSWER = "Answer:"
-HEADING_GAP = "Gap {number} ({where}; {blocking}), what is needed:"
+HEADING_GAP = "Gap {number} ({where}), what is needed:"
 HEADING_GAP_WHY = "Gap {number}, why it matters:"
 HEADING_DONT_KNOW = "Gap the user does not know ({index}), what is needed:"
 HEADING_LEADING = "Leading language:"
@@ -166,8 +164,6 @@ HEADING_ADJUSTMENT_REASON = "Source {source}, why its label changed:"
 HEADING_PASS_REASON = "Checker pass reason:"
 HEADING_DROPPED = "Why {model} was dropped:"
 HEADING_STOP = "Why the run stopped:"
-BLOCKING = "blocking"
-NOT_BLOCKING = "not blocking"
 
 # JSON-RPC 2.0 error codes.
 PARSE_ERROR = -32700
@@ -400,8 +396,7 @@ def compose_outcome(outcome):
         head.append(LINE_GAPS.format(count=len(gaps)) if gaps else LINE_NO_GAPS)
         for gap in gaps:
             number = gap.get("number")
-            quote(HEADING_GAP.format(number=number, where=_known(gap.get("where"), checker.WHERES),
-                                     blocking=BLOCKING if gap.get("blocking") is True else NOT_BLOCKING),
+            quote(HEADING_GAP.format(number=number, where=_known(gap.get("where"), checker.WHERES)),
                   gap.get("needed"))
             quote(HEADING_GAP_WHY.format(number=number), gap.get("why"))
     if parts.get("pass_status") == checker.STATUS_OK \
@@ -411,9 +406,6 @@ def compose_outcome(outcome):
         numbers = _numbers(parts["open"])
         head.append(LINE_OPEN.format(count=len(numbers), numbers=", ".join(numbers))
                     if numbers else LINE_OPEN_NONE)
-    notes = _numbers(parts.get("notes") or [])
-    if notes:
-        head.append(LINE_NOTES.format(count=len(notes), numbers=", ".join(notes)))
     if parts.get("dont_know"):
         head.append(LINE_DONT_KNOW.format(count=len(parts["dont_know"])))
         for index, gap in enumerate(parts["dont_know"], 1):

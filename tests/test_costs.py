@@ -894,9 +894,12 @@ class TestEstimateUnchanged(unittest.TestCase):
         # 0.007884: 0.891 + 0.007884 and 1.493 + 0.007884. The checker's
         # instructions are now 11 bytes shorter (1,431 to 1,420 bytes of overhead),
         # so each pass reads ceil(3420 / 4) = 855 tokens instead of 858: 2 passes
-        # x 3 tokens x 2e-6 = 0.000012 less, 0.898872 and 1.500872.
-        self.assertEqual(est.total, Decimal("0.898872"))
-        self.assertEqual(est.total_at_cap, Decimal("1.500872"))
+        # x 3 tokens x 2e-6 = 0.000012 less, 0.898872 and 1.500872. Without the
+        # blocking flag the instructions are 47 bytes shorter (1,373 bytes of
+        # overhead), so each pass reads ceil(3373 / 4) = 844 tokens instead of 855:
+        # 2 passes x 11 tokens x 2e-6 = 0.000044 less, 0.898828 and 1.500828.
+        self.assertEqual(est.total, Decimal("0.898828"))
+        self.assertEqual(est.total_at_cap, Decimal("1.500828"))
 
 
 if __name__ == "__main__":

@@ -84,8 +84,10 @@ def tearDownModule():
     netguard.check_no_attempts()
 
 
-def gap(needed, where="user", blocking=True, why=WHY):
-    return {"needed": needed, "why": why, "where": where, "blocking": blocking}
+def gap(needed, where="user", blocking=None, why=WHY):
+    """A gap as the checker replies with it. There is no blocking flag any more;
+    the argument is accepted and ignored so that callers read as before."""
+    return {"needed": needed, "why": why, "where": where}
 
 
 def ranked(gaps):
@@ -168,17 +170,17 @@ class ParsingTests(unittest.TestCase):
         state = do_pass(fake)
         record = state["passes"][0]
         self.assertEqual(record["gaps"], [
-            {"rank": 1, "needed": "the target platform", "why": WHY, "where": "user", "blocking": True},
+            {"rank": 1, "needed": "the target platform", "why": WHY, "where": "user"},
         ])
         self.assertEqual(record["verdict"], "insufficient")
         self.assertEqual(state["status"], "unresolved")
         self.assertEqual(state["unresolved"], [
             {"pass": 1, "rank": 1, "needed": "the target platform", "why": WHY,
-             "where": "user", "blocking": True, "user_does_not_know": False},
+             "where": "user", "user_does_not_know": False},
         ])
 
     def test_five_gaps_all_returned_in_model_order(self):
-        # Not alphabetical, so any re-sort is caught. Blocking: ranks 1 and 3.
+        # Not alphabetical, so any re-sort is caught. Every gap is unresolved.
         gaps = [
             gap("fact E", "user", True), gap("fact A", "file", False),
             gap("fact D", "session", True), gap("fact B", "user", False),
@@ -192,10 +194,11 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual([g["rank"] for g in record["gaps"]], [1, 2, 3, 4, 5])
         self.assertEqual(record["gaps"], ranked(gaps))
         self.assertEqual([(u["rank"], u["needed"]) for u in state["unresolved"]],
-                         [(1, "fact E"), (3, "fact D")])
+                         [(1, "fact E"), (2, "fact A"), (3, "fact D"), (4, "fact B"),
+                          (5, "fact C")])
 
     def test_twelve_gaps_all_returned_no_cap(self):
-        # Needed texts run "gap 12" down to "gap 1"; odd ranks are blocking.
+        # Needed texts run "gap 12" down to "gap 1"; every gap is unresolved.
         gaps = [gap("gap %d" % (12 - i), "file", (i % 2) == 0) for i in range(12)]
         fake = fo.FakeOpenRouter().script_chat(MODEL, reply("insufficient", gaps))
         state = do_pass(fake)
@@ -204,19 +207,20 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual([g["needed"] for g in record["gaps"]],
                          ["gap 12", "gap 11", "gap 10", "gap 9", "gap 8", "gap 7",
                           "gap 6", "gap 5", "gap 4", "gap 3", "gap 2", "gap 1"])
-        self.assertEqual([u["rank"] for u in state["unresolved"]], [1, 3, 5, 7, 9, 11])
+        self.assertEqual([u["rank"] for u in state["unresolved"]], list(range(1, 13)))
 
-    def test_only_non_blocking_gaps_gives_sufficient(self):
-        gaps = [gap("nice to know 1", "file", False), gap("nice to know 2", "user", False)]
-        fake = fo.FakeOpenRouter().script_chat(MODEL, reply("insufficient", gaps))
+    def test_small_gaps_still_make_it_insufficient(self):
+        # There is no blocking flag: any listed gap, however small, is open.
+        gaps = [gap("nice to know 1", "file"), gap("nice to know 2", "user")]
+        fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient", gaps))
         state = do_pass(fake)
         record = state["passes"][0]
-        self.assertEqual(record["verdict"], "sufficient")
-        self.assertEqual(record["stated_verdict"], "insufficient")
+        self.assertEqual(record["verdict"], "insufficient")
+        self.assertEqual(record["stated_verdict"], "sufficient")
         self.assertEqual(record["status"], "ok")
         self.assertEqual(len(record["gaps"]), 2)
-        self.assertEqual(state["status"], "satisfied")
-        self.assertEqual(state["unresolved"], [])
+        self.assertEqual(state["status"], "unresolved")
+        self.assertEqual([u["rank"] for u in state["unresolved"]], [1, 2])
 
     def test_blocking_gap_overrides_stated_sufficient(self):
         fake = fo.FakeOpenRouter().script_chat(
@@ -291,9 +295,6 @@ class ParsingTests(unittest.TestCase):
             ("needed not a string", gap_obj(needed=5)),
             ("gap without why", gap_obj(why=KeyError)),
             ("why not a string", gap_obj(why=["a", "b"])),
-            ("blocking a string", gap_obj(blocking="true")),
-            ("blocking an int", gap_obj(blocking=1)),
-            ("blocking missing", gap_obj(blocking=KeyError)),
             ("where outside tokens", gap_obj(where="web")),
             ("where missing", gap_obj(where=KeyError)),
             ("leading_language missing", obj(leading_language=KeyError)),
@@ -596,8 +597,9 @@ class StopAskingTests(unittest.TestCase):
         fake = fo.FakeOpenRouter().script_chat(
             MODEL, reply("insufficient", [a, c]), reply("insufficient", [a]))
         state = do_pass(fake, limit=2)
-        self.assertEqual(checker.pass_summary(state)["open"], [1])
-        self.assertEqual(checker.pass_summary(state)["notes"], [2])
+        # Every gap is open, small ones included, the most pressing first.
+        self.assertEqual(checker.pass_summary(state)["open"], [1, 2])
+        self.assertNotIn("notes", checker.pass_summary(state))
         state = do_pass(fake, state, dont_know=[1], limit=2)
         self.assertEqual(checker.pass_summary(state)["open"], [])
         # The restated gap has the marked gap's needed text, so the mark stands alone.
@@ -624,14 +626,16 @@ class StopAskingTests(unittest.TestCase):
         state = do_pass(fake, state, limit=2)
         self.assertEqual(checker.pass_summary(state)["open"], [1])
 
-    def test_marked_non_blocking_gap_is_recorded_but_not_unresolved(self):
-        c = gap("fact C", "user", False)
+    def test_a_marked_small_gap_stays_unresolved(self):
+        # There is no blocking flag: a small gap the user does not know is
+        # unresolved like any other, so the answer is conditional on it.
+        c = gap("fact C", "user")
         fake = fo.FakeOpenRouter().script_chat(MODEL, reply("sufficient", [c]), reply("sufficient"))
         state = do_pass(fake, limit=2)
         state = do_pass(fake, state, dont_know=[1], limit=2)
         self.assertEqual(state["marked"], [with_pass(c, 1, 1)])
-        self.assertEqual(state["unresolved"], [])
-        self.assertEqual(state["status"], "satisfied")
+        self.assertEqual(state["unresolved"], [unresolved_item(c, 1, 1, True)])
+        self.assertEqual(state["status"], "unresolved")
 
     def test_mark_on_the_last_valid_pass_is_listed_once(self):
         a = gap("fact A", "user")
@@ -1088,7 +1092,6 @@ class DamagedStateTests(unittest.TestCase):
                 "blocking": True}
         cases = [
             ("gap without rank", [(("passes", 0, "gaps", 0, "rank"), DELETE)]),
-            ("blocking as a string", [(("passes", 1, "gaps", 0, "blocking"), "true")]),
             ("record without status", [(("passes", 0, "status"), DELETE)]),
             ("marked as a mapping", [(("marked",), mark)]),
             ("unresolved of the wrong type", [(("unresolved",), "none")]),
@@ -1111,7 +1114,6 @@ class DamagedStateTests(unittest.TestCase):
             ("mark names no pass record", [(("marked", 0, "pass"), 9)]),
             ("mark rank zero", [(("marked", 0, "rank"), 0)]),
             ("mark rank beyond the gaps", [(("marked", 0, "rank"), 3)]),
-            ("mark blocking not a bool", [(("marked", 0, "blocking"), "yes")]),
             ("mark without needed", [(("marked", 0, "needed"), DELETE)]),
             ("mark where unknown", [(("marked", 0, "where"), "web")]),
             ("unresolved not a list", [(("unresolved",), None)]),
@@ -1152,7 +1154,7 @@ class LaterPassMarkTests(unittest.TestCase):
         # Pass 1: A (rank 1), B (rank 2). Pass 2: C (rank 1), D (rank 2).
         # Pass 3 is called with dont_know=[2], so the mark is D of pass 2.
         # Against pass 1 it would wrongly be B. Pass 3 reports no gaps, so
-        # only the marked blocking gap D stays unresolved.
+        # only the marked gap D stays unresolved.
         a, b = gap("fact A", "user", True), gap("fact B", "file", True)
         c, d = gap("fact C", "session", True), gap("fact D", "user", True)
         fake = fo.FakeOpenRouter().script_chat(
@@ -1162,11 +1164,10 @@ class LaterPassMarkTests(unittest.TestCase):
         state = do_pass(fake, state, limit=3)
         state = do_pass(fake, state, dont_know=[2], limit=3)
         self.assertEqual(state["marked"], [{
-            "pass": 2, "rank": 2, "needed": "fact D", "why": WHY, "where": "user",
-            "blocking": True}])
+            "pass": 2, "rank": 2, "needed": "fact D", "why": WHY, "where": "user"}])
         self.assertEqual(state["unresolved"], [{
             "pass": 2, "rank": 2, "needed": "fact D", "why": WHY, "where": "user",
-            "blocking": True, "user_does_not_know": True}])
+            "user_does_not_know": True}])
         self.assertEqual(state["status"], "unresolved")
         self.assertEqual(state["passes_used"], 3)
 
@@ -1244,10 +1245,10 @@ class DuplicateKeyTests(unittest.TestCase):
 
     def test_nested_duplicate_is_named_by_its_path(self):
         content = ('{"verdict": "insufficient", "gaps": [' + json.dumps(gap("x"))
-                   + ', {"needed": "y", "why": "w", "where": "file", "blocking": true, '
-                   '"blocking": false}], "leading_language": []}')
+                   + ', {"needed": "y", "why": "w", "where": "file", "where": "user"}], '
+                   '"leading_language": []}')
         reason = self.assert_malformed(content)
-        self.assertIn("gaps[2].blocking", reason)
+        self.assertIn("gaps[2].where", reason)
 
     def test_duplicate_unlisted_key_is_not_quoted(self):
         content = ('{"verdict": "sufficient", "gaps": [], "leading_language": [], '

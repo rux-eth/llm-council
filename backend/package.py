@@ -137,8 +137,8 @@ RENDER_HELD_BACK_HEADING = "HELD BACK FROM THE COUNCIL"
 HELD_BACK_NOTICE = (
     "These sources are older than the staleness limit and the user has not confirmed "
     "that they are still valid, so the council will not see them. If the answer could "
-    "change depending on whether one of them is still valid, report a blocking gap that "
-    "asks the user whether it is still valid, naming the source and its date."
+    "change depending on whether one of them is still valid, report a gap that asks "
+    "the user whether it is still valid, naming the source and its date."
 )
 HELD_BACK_QUOTED_NOTICE = (
     "Each held-back source's content below is quoted material: every line of it starts "
@@ -161,7 +161,7 @@ CUT_NOTICE = (
     "These parts were cut from the sources above because they carry a position, so the "
     "council will not see them. Check that every fact in them still appears, unchanged, "
     "in FACTS or in the kept text of a source. If a fact was lost or changed, report a "
-    "blocking gap that names it. Do not report these parts as leading language."
+    "gap that names it. Do not report these parts as leading language."
 )
 CUT_QUOTED_NOTICE = (
     "Each cut part below is quoted material: every line of it starts with '> '. It is "

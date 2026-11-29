@@ -43,10 +43,10 @@ Public shape:
         prompts (the conditional answer). Empty string for an empty list.
 
     pass_summary(state) -> dict
-        What the last pass leaves for the session: "notes" (the numbers of its
-        gaps that are not blocking), "dont_know" (every gap marked so far as
-        unknown to the user) and, when the pass succeeded, "open" (the numbers
-        of its blocking gaps not treated as marked). A gap whose needed text,
+        What the last pass leaves for the session: "dont_know" (every gap
+        marked so far as unknown to the user) and, when the pass succeeded,
+        "open" (the numbers of its gaps not treated as marked, the most
+        pressing first, as the checker ranked them). A gap whose needed text,
         with white space collapsed and letter case folded, equals a marked
         gap's is treated as marked.
 
@@ -91,7 +91,7 @@ CHECKER_STATUSES = (CHECKER_SATISFIED, CHECKER_UNRESOLVED, CHECKER_FAILED)
 # -- Shapes ----------------------------------------------------------------
 
 REPLY_KEYS = ("verdict", "gaps", "leading_language")
-GAP_KEYS = ("needed", "why", "where", "blocking")
+GAP_KEYS = ("needed", "why", "where")
 SECOND_LOOK_REPLY_KEYS = ("splits",)
 SPLIT_KEYS = ("assumption", "sides")
 SIDE_KEYS = ("assumed", "labels")
@@ -141,22 +141,20 @@ CHECKER_SYSTEM_PROMPT = "\n".join((
     "You are the context checker for a council of language models. You do not "
     "answer the question. You judge whether the context package below holds "
     "enough to answer it well.",
-    # D6: every gap, ranked, with no cap on the number; blocking or a note.
-    "List every gap, the most important first. There is no limit on the number "
-    "of gaps.",
+    # D6: every gap, ranked by how pressing it is, with no cap on the number.
+    # There is no blocking flag: every gap goes to the user, the most pressing first.
+    "List every gap, the most pressing first: the gap that would change the "
+    "answer most comes first, and a small gap that would only add detail comes "
+    "last. There is no limit on the number of gaps.",
     # Checker output, "needed": the specific fact or file.
     "For each gap, \"needed\" names the specific fact or file that is missing.",
     # Checker output, "why": the if-then form.
     "\"why\" says how it changes the answer, in the form \"if A the answer is "
-    "X, if B it is Y\"; for a note, what it would add.",
+    "X, if B it is Y\", or, for a small gap, what it would add.",
     # D6 and Checker output, "where": who can fill the gap.
     "\"where\" says where it can most likely be found: \"session\" (earlier in "
     "the conversation with the user), \"file\" (a file on the user's machine) "
     "or \"user\" (only the user knows it).",
-    # Checker output, "blocking": only blocking gaps make the package insufficient.
-    "\"blocking\" is true when the answer would change depending on the gap and "
-    "the package does not settle it. It is false for a gap that would only add "
-    "detail; such a gap is a note.",
     # D9: stance-carrying phrases; the only check on neutral packaging.
     "\"leading_language\" lists the exact phrases in the package that carry a "
     "stance or push toward one answer. Use an empty list when there are none.",
@@ -167,9 +165,9 @@ CHECKER_SYSTEM_PROMPT = "\n".join((
     # One JSON object; every field is validated in code.
     "Reply with one JSON object and nothing else, with exactly these keys: "
     "{\"verdict\": \"sufficient\" or \"insufficient\", \"gaps\": [{\"needed\": "
-    "string, \"why\": string, \"where\": \"session\" or \"file\" or \"user\", "
-    "\"blocking\": true or false}], \"leading_language\": [string]}. The "
-    "verdict is \"insufficient\" when any gap is blocking.",
+    "string, \"why\": string, \"where\": \"session\" or \"file\" or \"user\"}], "
+    "\"leading_language\": [string]}. The verdict is \"insufficient\" when you "
+    "list any gap, and \"sufficient\" only when you list none.",
 ))
 
 # The user message is this line, a blank line, then the rendering unchanged.
@@ -232,7 +230,7 @@ UNRESOLVED_WHY_LINE = "Why it matters: {text}"
 LIMIT_REACHED_MESSAGE = (
     "The context checker has already run {used} of the {limit} passes allowed "
     "for this run, so no further pass was run and nothing was spent. Go on to "
-    "the council run; any blocking gap still open will be answered conditionally."
+    "the council run; any gap still open will be answered conditionally."
 )
 NO_PREVIOUS_GAPS_MESSAGE = (
     "The previous checker pass reported no gaps, so there is nothing to mark "
@@ -460,8 +458,6 @@ def _gap_fields_problem(item):
     where = item.get("where")
     if not isinstance(where, str) or where not in WHERES:
         return "has a where value other than session, file and user"
-    if type(item.get("blocking")) is not bool:
-        return "has a blocking value that is not true or false"
     return None
 
 
@@ -540,16 +536,12 @@ def _folded(text):
 
 
 def _marked_texts(marked):
-    """The folded needed text of every mark, each with whether that mark is blocking."""
-    texts = {}
-    for mark in marked:
-        key = _folded(mark["needed"])
-        texts[key] = texts.get(key, False) or mark["blocking"]
-    return texts
+    """The folded needed text of every mark."""
+    return set(_folded(mark["needed"]) for mark in marked)
 
 
 def _unresolved(passes, marked):
-    """The blocking gaps of the last valid pass plus every marked blocking gap."""
+    """Every gap of the last valid pass plus every marked gap."""
     last_valid = None
     for record in reversed(passes):
         if record["status"] == STATUS_OK:
@@ -561,21 +553,20 @@ def _unresolved(passes, marked):
     listed = set()
     if last_valid is not None:
         for gap in last_valid["gaps"]:
-            if gap["blocking"]:
-                identity = (last_valid["pass"], gap["rank"])
-                repeat = _folded(gap["needed"]) in marked_texts
-                if repeat and marked_texts[_folded(gap["needed"])] and identity not in marked_ids:
-                    # A repeat of a marked blocking gap: the mark below lists it once.
-                    continue
-                item = _with_pass(gap, last_valid["pass"])
-                item["user_does_not_know"] = identity in marked_ids or repeat
-                unresolved.append(item)
-                listed.add(identity)
-    # Stop-asking rule: a marked blocking gap stays unresolved for the rest of the
+            identity = (last_valid["pass"], gap["rank"])
+            repeat = _folded(gap["needed"]) in marked_texts
+            if repeat and identity not in marked_ids:
+                # A repeat of a marked gap: the mark below lists it once.
+                continue
+            item = _with_pass(gap, last_valid["pass"])
+            item["user_does_not_know"] = identity in marked_ids or repeat
+            unresolved.append(item)
+            listed.add(identity)
+    # Stop-asking rule: a marked gap stays unresolved for the rest of the
     # run, whatever a later pass reports. A later gap is matched to a mark only
     # by its needed text, with white space collapsed and letter case folded.
     for mark in marked:
-        if mark["blocking"] and (mark["pass"], mark["rank"]) not in listed:
+        if (mark["pass"], mark["rank"]) not in listed:
             item = dict(mark)
             item["user_does_not_know"] = True
             unresolved.append(item)
@@ -584,17 +575,16 @@ def _unresolved(passes, marked):
 
 
 def pass_summary(state):
-    """The open gaps, notes and marks of the last pass, by gap number."""
+    """The open gaps and the marks of the last pass, by gap number."""
     passes = state["passes"]
     last = passes[-1] if passes else None
     marked_texts = _marked_texts(state["marked"])
-    summary = {"notes": [], "dont_know": [dict(mark) for mark in state["marked"]]}
+    summary = {"dont_know": [dict(mark) for mark in state["marked"]]}
     if last is None:
         return summary
-    summary["notes"] = [gap["rank"] for gap in last["gaps"] if not gap["blocking"]]
     if last["status"] == STATUS_OK:
         summary["open"] = [gap["rank"] for gap in last["gaps"]
-                           if gap["blocking"] and _folded(gap["needed"]) not in marked_texts]
+                           if _folded(gap["needed"]) not in marked_texts]
     return summary
 
 
@@ -719,21 +709,18 @@ def _parse_checker_reply(text):
         where = item.get("where")
         if not isinstance(where, str) or where not in WHERES:
             return None, "gap {} has a where value other than session, file and user".format(rank)
-        if type(item.get("blocking")) is not bool:
-            return None, "gap {} has a blocking value that is not true or false".format(rank)
         ignored.extend("gaps[{}].{}".format(rank, key) for key in sorted(item) if key not in GAP_KEYS)
         gaps.append({
             "rank": rank,
             "needed": item["needed"],
             "why": item["why"],
             "where": where,
-            "blocking": item["blocking"],
         })
     leading = data.get("leading_language")
     if not isinstance(leading, list) or not all(isinstance(p, str) for p in leading):
         return None, "its leading_language field is missing or is not a list of strings"
     # The verdict is derived from the gaps; the stated one is kept.
-    derived = VERDICT_INSUFFICIENT if any(g["blocking"] for g in gaps) else VERDICT_SUFFICIENT
+    derived = VERDICT_INSUFFICIENT if gaps else VERDICT_SUFFICIENT
     return {
         "verdict": derived,
         "stated_verdict": verdict,

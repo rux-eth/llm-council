@@ -20,8 +20,9 @@ inconclusive. Each signal allows a highest label and the label is the lowest
 of them:
 
 - run: a run that did not complete with an answer allows only inconclusive;
-- checker: unresolved (or a run given conditionally) allows inconclusive,
-  failed allows medium;
+- checker: unresolved (or a run given conditionally) allows medium: a gap
+  still open makes the answer conditional, and every gap now reaches the
+  user, small ones included; failed allows medium;
 - chairman fields: unusable fields allow low, and then the agreement, the
   objection and the grounding are not read;
 - agreement: the largest group's share of the answers received, at or above
@@ -257,9 +258,9 @@ def _checker_signal(run, state):
     known = status if isinstance(status, str) and status in CHECKER_STATUSES else None
     conditional = _get(run, "conditional") is True
     if known == CHECKER_UNRESOLVED:
-        allows, reason = INCONCLUSIVE, "unresolved"
+        allows, reason = MEDIUM, "unresolved"
     elif conditional:
-        allows, reason = INCONCLUSIVE, "conditional_run"
+        allows, reason = MEDIUM, "conditional_run"
     elif known == CHECKER_SATISFIED:
         allows, reason = HIGH, "satisfied"
     elif known == CHECKER_FAILED:

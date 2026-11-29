@@ -52,7 +52,7 @@ If a council tool is known to you only by its name, load the four with a tool se
 5. Read every item of the result (see "Reading a result"). With a pass left, rewrite every flagged phrase. Then:
    - A failed pass, or no pass left (passes used M of M): ask nothing; step 8.
    - Verdict `sufficient`: ask nothing, held-back sources included; step 7 if you rewrote a phrase, else step 8.
-   - Verdict `insufficient`: for every open blocking gap, whatever its `where`, look first, and only, in this conversation, the project folder's files and your memory files, and fill what you find (rule 6). A note may be filled the same way; never ask about one. Then gather the batched message: what you found and where; each held-back source, with "is this still valid?" and its date; each file outside the project folder you want to attach, memory files included; and only the gaps you could not settle. Never ask again about a gap the user does not know, even reworded. With a question in it, step 6; with none, say what you found and where; step 7 if the package changed, else step 8.
+   - Verdict `insufficient`: for every open gap, whatever its `where`, look first, and only, in this conversation, the project folder's files and your memory files, and fill what you find (rule 6). Then gather the batched message: what you found and where; each held-back source, with "is this still valid?" and its date; each file outside the project folder you want to attach, memory files included; and only the gaps you could not settle, most pressing first. Never ask again about a gap the user does not know, even reworded. With a question in it, step 6; with none, say what you found and where; step 7 if the package changed, else step 8.
 6. Send the batched message, with the note that "I don't know" is a fine answer, and end the turn. A later round may send one.
 7. Fold in the user's answer, if there is one:
    - a held-back source the user confirmed moves to `sources` with `confirmed_by_user` set to today (YYYY-MM-DD); one not confirmed leaves the package;
@@ -92,8 +92,8 @@ Never raise a label without a basis.
 
 - "Run id:": keep it for every later call.
 - "Checker pass N: status ...; verdict ...; checker state ...": the pass, its status and the verdict.
-- "Gaps found in this pass", each "Gap N (where; blocking or not blocking)": where is `session`, `file` or `user`, only a hint. A gap that is not blocking is a note.
-- "Blocking gaps still open": the gaps for step 5. "Gaps the user does not know": closed.
+- "Gaps found in this pass", each "Gap N (where)", most pressing first: where is `session`, `file` or `user`, only a hint.
+- "Gaps still open": the gaps for step 5. "Gaps the user does not know": closed.
 - "Leading language found in this pass": the flagged phrases.
 - "Checker passes used: N of M": passes used and allowed.
 - "Source labels the plugin changed": if you have the missing basis from the session, add it to the package of the next `council_check` that is sent anyway. A changed label alone sends no `council_check`.
@@ -122,7 +122,7 @@ The four labels, one sentence each, when the user asks:
 - High: every configured model answered, enough answers for High share one bottom line, no objection stands, the checker is satisfied, the rankings agree, the second look was completed and found no split in what the answers assume, and the key claims rest on `user-quoted` or `outside-source` material.
 - Medium: enough answers share one bottom line and no objection stands, but another condition for High is missing, or the chairman lowered a High by one step.
 - Low: an answer is given, but too few answers share a bottom line, a substantive objection stands or the chairman's counts could not be used, or the chairman lowered a Medium by one step.
-- Inconclusive: no confidence can be given, for one of two reasons: a gap was still open when the council ran, so the answer is conditional, or the council's conflict was one the chairman could not settle (the chairman lowered a Low). The reason sentence says which.
+- Inconclusive: no confidence can be given: the council's conflict was one the chairman could not settle (it lowered a Low).
 
 ## After the answer
 

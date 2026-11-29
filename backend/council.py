@@ -103,7 +103,7 @@ def quote(text):
 
 # -- Prompts ---------------------------------------------------------------
 
-# D6: unresolved blocking gaps make the stage 1 and chairman prompts
+# D6: unresolved gaps make the stage 1 and chairman prompts
 # conditional. The gap text comes from the checker, a model: quoted as data.
 CONDITIONAL_INSTRUCTION = (
     "Answer conditionally: for each missing fact, state the assumption you make, "
@@ -187,7 +187,7 @@ RANKING_ENTRY = "{position}. " + LABEL_TEXT
 # - D9: anchor on the independent stage 1 majority; state the strongest
 #   dissent instead of smoothing a split.
 # - D8: close with the COUNCIL FIELDS block the confidence rule reads.
-# - D6: conditional answer when blocking gaps are unresolved.
+# - D6: conditional answer when gaps are unresolved.
 # - Untrusted data: answers and reviews are quoted line by line.
 ANCHOR_INSTRUCTION = (
     "Anchor your answer on the position held by the largest group of the independent "

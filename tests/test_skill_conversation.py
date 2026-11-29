@@ -34,7 +34,8 @@ REQUIRED = (
     ("a held-back source is asked about with its date",
      "each held-back source, with \"is this still valid?\" and its date"),
     ("ask only what could not be settled", "only the gaps you could not settle"),
-    ("never ask about a note", "A note may be filled the same way; never ask about one."),
+    ("every open gap is looked for", "for every open gap, whatever its `where`"),
+    ("the rest is asked most pressing first", "only the gaps you could not settle, most pressing first"),
     ("a sufficient verdict asks nothing",
      "Verdict `sufficient`: ask nothing, held-back sources included"),
     ("a failed pass or no pass left asks nothing",
@@ -73,7 +74,7 @@ ABSENT = ("a source the user did not confirm stays out", "a file you found yours
           "offered once per run", "Ask nothing more in this run", "up to three prompts",
           "Gaps only the user can fill", "never resend an unchanged package")
 # Result lines the skill quotes, each the start of a line the server writes.
-QUOTED_LINES = ("Blocking gaps still open", "Gaps the user does not know",
+QUOTED_LINES = ("Gaps still open", "Gaps the user does not know",
                 "Gaps found in this pass")
 STOP_START = "OpenRouter refused a call because"
 
@@ -128,7 +129,7 @@ class TestSkillConversation(unittest.TestCase):
                 self.assertNotEqual(conversation_problems(planted), [])
 
     def test_a_quoted_line_the_server_does_not_write_is_caught(self):
-        planted = skill_text().replace("\"Blocking gaps still open\"", "\"Open blocking gaps\"")
+        planted = skill_text().replace("\"Gaps still open\"", "\"Open gaps left\"")
         self.assertNotEqual(conversation_problems(planted), [])
 
     def test_each_stop_sentence_starts_as_the_skill_quotes(self):

@@ -178,8 +178,10 @@ class TestWorkedCases(unittest.TestCase):
     def test_objection_is_low(self):
         self.assertEqual(label(make_run(objection=True)), LOW)
 
-    def test_unresolved_checker_is_inconclusive(self):
-        self.assertEqual(label(make_run(), make_state("unresolved")), INCONCLUSIVE)
+    def test_unresolved_checker_is_medium(self):
+        # A gap still open makes the answer conditional and caps the label at
+        # medium; it no longer forces inconclusive.
+        self.assertEqual(label(make_run(), make_state("unresolved")), MEDIUM)
 
     def test_failed_checker_is_medium(self):
         self.assertEqual(label(make_run(), make_state("failed")), MEDIUM)
@@ -197,10 +199,17 @@ class TestWorkedCases(unittest.TestCase):
     def test_two_of_four_plus_lowering_is_inconclusive(self):
         self.assertEqual(label(make_run(positions=2, largest=2, lower=True)), INCONCLUSIVE)
 
-    def test_unresolved_plus_lowering_stays_inconclusive_and_is_recorded(self):
+    def test_unresolved_plus_lowering_is_low(self):
+        # Capped at medium by the open gap, then the chairman's one step to low.
         record = conf(make_run(lower=True), make_state("unresolved"))
+        self.assertEqual((record["label_before_chairman"], record["label"]), (MEDIUM, LOW))
+        self.assertEqual(record["chairman_step"]["outcome"], "lowered")
+
+    def test_inconclusive_at_the_floor_records_the_request(self):
+        # Two of four positions is low; the chairman's step takes it to
+        # inconclusive, and nothing can go lower.
+        record = conf(make_run(positions=2, largest=2, lower=True))
         self.assertEqual(record["label"], INCONCLUSIVE)
-        self.assertEqual(record["chairman_step"]["outcome"], "no_effect_at_floor")
         self.assertIs(record["chairman_step"]["requested"], True)
 
     def test_unusable_fields_with_satisfied_checker_is_low(self):
@@ -235,7 +244,7 @@ class TestCapsTable(unittest.TestCase):
         cases = [
             ("checker satisfied", make_run(), make_state("satisfied"), GROUNDED_SOURCES, HIGH),
             ("checker failed", make_run(), make_state("failed"), GROUNDED_SOURCES, MEDIUM),
-            ("checker unresolved", make_run(), make_state("unresolved"), GROUNDED_SOURCES, INCONCLUSIVE),
+            ("checker unresolved", make_run(), make_state("unresolved"), GROUNDED_SOURCES, MEDIUM),
             ("fields unusable", make_run(fields_valid=False), make_state(), GROUNDED_SOURCES, LOW),
             ("agreement 4/4", make_run(), make_state(), GROUNDED_SOURCES, HIGH),
             ("agreement 3/4", make_run(positions=2, largest=3), make_state(), GROUNDED_SOURCES, MEDIUM),
@@ -273,7 +282,7 @@ def expected_label(n, chair, checker_status, ranking, look, counting, missing):
     (positions, largest, objection, grounded, lower)."""
     caps = []
     if checker_status == "unresolved":
-        caps.append(INCONCLUSIVE)
+        caps.append(MEDIUM)
     elif checker_status == "failed":
         caps.append(MEDIUM)
     if chair == "unusable":
@@ -343,10 +352,10 @@ class TestEveryCombination(unittest.TestCase):
             if record["label"] != expected:
                 self.fail("%r gave %s, expected %s" % (key, record["label"], expected))
 
-    def test_unresolved_is_always_inconclusive(self):
+    def test_unresolved_is_never_above_medium(self):
         for key, record in self.results.items():
             if key[2] == "unresolved":
-                self.assertEqual(record["label"], INCONCLUSIVE, key)
+                self.assertNotEqual(record["label"], HIGH, key)
 
     def test_never_high_without_a_counting_source(self):
         for key, record in self.results.items():
@@ -653,8 +662,8 @@ class TestMalformedInputs(unittest.TestCase):
         state["second_look"] = "ok"
         self.assert_defined(make_run(), state, expected=MEDIUM, second_look__reason="second_look_unusable")
 
-    def test_conditional_run_is_inconclusive(self):
-        self.assert_defined(make_run(conditional=True), expected=INCONCLUSIVE,
+    def test_conditional_run_is_medium(self):
+        self.assert_defined(make_run(conditional=True), expected=MEDIUM,
                             checker__reason="conditional_run")
 
     def test_source_labels_unusable(self):

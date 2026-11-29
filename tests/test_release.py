@@ -233,7 +233,8 @@ REQUIRED_STATEMENTS = (
     ("## Presets", "The estimate does not change with the reasoning effort, and a higher "
                    "effort can cost more than the estimate."),
     ("## Using it", "asks you only what it could not settle, in one message per round"),
-    ("## Using it", "A gap that would only add detail is a note and is never asked."),
+    ("## Using it", "Every gap is asked, small ones included"),
+    ("## Using it", "the most pressing gap first"),
     ("## Using it", "\"I don't know\" is a fine answer: that gap is not asked again"),
     ("## Limits of a run", "the run stops at once: no further call is sent"),
     ("## Saved runs and the spend ledger", "is recorded at $0 and not as an estimate"),

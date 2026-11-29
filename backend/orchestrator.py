@@ -764,7 +764,6 @@ class Orchestrator(object):
             "verdict": record["verdict"],
             "gaps": [dict(gap, number=number) for number, gap in enumerate(record["gaps"], 1)],
             "leading_language": list(record["leading_language"]),
-            "notes": summary["notes"],
             "dont_know": summary["dont_know"],
             "passes_used": state["passes_used"],
             "passes_allowed": run.pass_limit,

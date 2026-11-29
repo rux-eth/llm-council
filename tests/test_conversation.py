@@ -34,24 +34,22 @@ MANIFEST_PATH = os.path.join(REPO_ROOT, ".claude-plugin", "plugin.json")
 # The server's lines, written out by hand.
 SUFFICIENT_LINE = ("The checker found the context sufficient, so nothing is to be asked of the "
                    "user; the next step is council_run.")
-OPEN_LINE = "Blocking gaps still open: {count}, the gaps numbered {numbers} above."
-OPEN_NONE_LINE = "Blocking gaps still open: none."
-NOTES_LINE = ("Notes, gaps that are not blocking and are never asked: {count}, the gaps "
-              "numbered {numbers} above.")
+OPEN_LINE = ("Gaps still open: {count}, the gaps numbered {numbers} above, the most pressing "
+             "first.")
+OPEN_NONE_LINE = "Gaps still open: none."
 DONT_KNOW_LINE = ("Gaps the user does not know, closed for the rest of the run: {count}; each "
                   "is quoted below.")
 DONT_KNOW_HEADING = "Gap the user does not know ({index}), what is needed:"
-OPEN_ABOVE_ZERO = re.compile(r"Blocking gaps still open: [1-9]")
+OPEN_ABOVE_ZERO = re.compile(r"Gaps still open: [1-9]")
 
 # The checker's instructions, written out by hand.
-GAP_LIST_LINE = ("List every gap, the most important first. There is no limit on the number "
-                 "of gaps.")
+GAP_LIST_LINE = ("List every gap, the most pressing first: the gap that would change the "
+                 "answer most comes first, and a small gap that would only add detail comes "
+                 "last. There is no limit on the number of gaps.")
 WHY_LINE = ("\"why\" says how it changes the answer, in the form \"if A the answer is X, if B "
-            "it is Y\"; for a note, what it would add.")
-BLOCKING_LINE = ("\"blocking\" is true when the answer would change depending on the gap and "
-                 "the package does not settle it. It is false for a gap that would only add "
-                 "detail; such a gap is a note.")
-VERDICT_SENTENCE = "The verdict is \"insufficient\" when any gap is blocking."
+            "it is Y\", or, for a small gap, what it would add.")
+VERDICT_SENTENCE = ("The verdict is \"insufficient\" when you list any gap, and \"sufficient\" "
+                    "only when you list none.")
 PACKAGE_INTRO = "The context package follows."
 MARKED_INTRO = ("The user does not know the answers to the gaps below. They stay open, and the "
                 "answer will be conditional on them. Do not list them again, in any wording. "
@@ -85,7 +83,7 @@ class TestCheckerInstructions(unittest.TestCase):
         lines = checker.CHECKER_SYSTEM_PROMPT.split("\n")
         self.assertIn(GAP_LIST_LINE, lines)
         self.assertIn(WHY_LINE, lines)
-        self.assertIn(BLOCKING_LINE, lines)
+        self.assertNotIn("blocking", checker.CHECKER_SYSTEM_PROMPT)
         self.assertTrue(lines[-1].endswith(VERDICT_SENTENCE))
 
     def test_the_old_lines_are_gone(self):
@@ -181,25 +179,27 @@ class TestMarkedGapsReachTheChecker(unittest.TestCase):
 # -- Open gaps, notes and marks ------------------------------------------------
 
 class TestOpenGaps(unittest.TestCase):
-    def test_notes_are_never_open(self):
+    def test_small_gaps_are_open_too(self):
+        # Four small gaps, as one real run reported them under "sufficient":
+        # there is no blocking flag, so every one is open, in rank order.
         gaps = [note("fact %d" % n) for n in range(1, 5)]
         for stated in ("sufficient", "insufficient"):
             with self.subTest(stated=stated):
                 fake = fo.FakeOpenRouter().script_chat(ct.MODEL, ct.reply(stated, gaps))
                 state = ct.do_pass(fake, limit=4)
-                self.assertEqual(state["passes"][-1]["verdict"], "sufficient")
+                self.assertEqual(state["passes"][-1]["verdict"], "insufficient")
                 got = summary(state)
-                self.assertEqual(got["open"], [])
-                self.assertEqual(got["notes"], [1, 2, 3, 4])
+                self.assertEqual(got["open"], [1, 2, 3, 4])
+                self.assertNotIn("notes", got)
 
-    def test_blocking_gaps_are_open_on_every_pass(self):
+    def test_every_gap_is_open_on_every_pass(self):
         fake = fo.FakeOpenRouter().script_chat(
             ct.MODEL,
             ct.reply("insufficient", [blocking("fact A")]),
             ct.reply("insufficient", [note("fact B"), blocking("fact C")]),
             ct.reply("insufficient", [blocking("fact D"), note("fact E")]))
         state = None
-        expected = ([1], [2], [1])
+        expected = ([1], [1, 2], [1, 2])
         for number in range(3):
             state = ct.do_pass(fake, state, limit=4)
             self.assertEqual(summary(state)["open"], expected[number])
@@ -222,8 +222,9 @@ class TestOpenGaps(unittest.TestCase):
         for _ in range(4):
             state = ct.do_pass(fake, state, limit=6)
             opens.append(summary(state)["open"])
-        # Passes 2 to 6: only "fact B" (gap 1 of pass 4) is open.
-        self.assertEqual(opens, [[], [], [1], [], []])
+        # Passes 2 to 6: only "x" (gap 2 of pass 3) and "fact B" (gap 1 of
+        # pass 4) are open; every repeat of the mark is closed.
+        self.assertEqual(opens, [[], [2], [1], [], []])
         self.assertEqual(state["passes_used"], 6)
         folded = [g for g in state["unresolved"]
                   if " ".join(g["needed"].split()).casefold() == "the team's budget"]
@@ -246,7 +247,7 @@ class TestOpenGaps(unittest.TestCase):
         fake = fo.FakeOpenRouter().script_chat(ct.MODEL, fo.timeout())
         state = ct.do_pass(fake, limit=4)
         self.assertNotIn("open", summary(state))
-        self.assertEqual(summary(state)["notes"], [])
+        self.assertNotIn("notes", summary(state))
         self.assertEqual(state["passes_used"], 1)
 
 
@@ -280,8 +281,9 @@ class TestStateShape(unittest.TestCase):
 # -- What a pass returns ----------------------------------------------------------
 
 class TestPassResult(ot.Base):
-    def test_notes_only_give_the_sufficient_line(self):
-        # Four gaps for the user, none blocking, as one real run reported.
+    def test_small_gaps_are_open_and_never_sufficient(self):
+        # Four small gaps, as one real run reported them under "sufficient":
+        # every one is open and goes to the user, the most pressing first.
         gaps = [note("fact %d" % n) for n in range(1, 5)]
         for stated in ("sufficient", "insufficient"):
             with self.subTest(stated=stated):
@@ -289,15 +291,14 @@ class TestPassResult(ot.Base):
                 h.responder.checker_replies = [reply_dict(stated, gaps)]
                 outcome = h.start()
                 parts = outcome.parts
-                self.assertEqual(parts["verdict"], "sufficient")
+                self.assertEqual(parts["verdict"], "insufficient")
                 self.assertNotIn("askable", parts)
-                self.assertEqual(parts["open"], [])
-                self.assertEqual(parts["notes"], [1, 2, 3, 4])
-                text = words(outcome)
-                self.assertIn(SUFFICIENT_LINE, text.split("\n"))
-                self.assertIn(NOTES_LINE.format(count=4, numbers="1, 2, 3, 4"), text.split("\n"))
-                self.assertIsNone(OPEN_ABOVE_ZERO.search(text))
-                self.assertNotIn("Gaps only the user can fill", text)
+                self.assertEqual(parts["open"], [1, 2, 3, 4])
+                self.assertNotIn("notes", parts)
+                lines = words(outcome).split("\n")
+                self.assertNotIn(SUFFICIENT_LINE, lines)
+                self.assertIn(OPEN_LINE.format(count=4, numbers="1, 2, 3, 4"), lines)
+                self.assertNotIn("Gaps only the user can fill", "\n".join(lines))
 
     def test_open_gaps_are_returned_on_every_pass(self):
         h = self.harness(checker_max_passes=None)
@@ -309,23 +310,24 @@ class TestPassResult(ot.Base):
         outcome = h.start()
         run_id = outcome.parts["run_id"]
         outcomes = [outcome, h.check(run_id), h.check(run_id)]
-        for outcome, number in zip(outcomes, (1, 2, 1)):
-            self.assertEqual(outcome.parts["open"], [number])
+        for outcome, numbers in zip(outcomes, ([1], [1, 2], [1])):
+            self.assertEqual(outcome.parts["open"], numbers)
             lines = words(outcome).split("\n")
-            self.assertIn(OPEN_LINE.format(count=1, numbers=number), lines)
+            self.assertIn(OPEN_LINE.format(count=len(numbers),
+                                           numbers=", ".join(str(n) for n in numbers)), lines)
             self.assertNotIn(SUFFICIENT_LINE, lines)
-        self.assertIn(NOTES_LINE.format(count=1, numbers="1"), words(outcomes[1]).split("\n"))
 
     def test_marks_are_listed_and_the_repeat_is_closed(self):
         h = self.harness()
         h.responder.checker_replies = [ot.TWO_GAPS, ot.TWO_GAPS]
         run_id = h.start().parts["run_id"]
         outcome = h.check(run_id, dont_know=[1])
-        self.assertEqual(outcome.parts["open"], [])
+        # The repeat of the marked gap is closed; the deadline is still open.
+        self.assertEqual(outcome.parts["open"], [2])
         self.assertEqual([g["needed"] for g in outcome.parts["dont_know"]], ["the team's budget"])
         text = words(outcome)
         lines = text.split("\n")
-        self.assertIn(OPEN_NONE_LINE, lines)
+        self.assertIn(OPEN_LINE.format(count=1, numbers="2"), lines)
         self.assertIn(DONT_KNOW_LINE.format(count=1), lines)
         heading = lines.index(DONT_KNOW_HEADING.format(index=1))
         self.assertEqual(lines[heading + 1], "> the team's budget")
@@ -358,7 +360,8 @@ class TestPassResult(ot.Base):
         h = self.harness()
         h.responder.checker_replies = [ot.TWO_GAPS, ot.TWO_GAPS]
         run_id = h.start().parts["run_id"]
-        self.assertEqual(h.check(run_id, dont_know=[1]).parts["open"], [])
+        # Both gaps are marked, so none is open.
+        self.assertEqual(h.check(run_id, dont_know=[1, 2]).parts["open"], [])
         before = h.chats()
         outcome = h.orch.run(run_id)
         self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
@@ -375,9 +378,10 @@ class TestPassResult(ot.Base):
         self.assertEqual(len(stage1), 4)
         self.assertEqual(len(chairman), 1)
         for prompt in stage1 + chairman:
-            # The marked gap and its word-for-word repeat reach the prompt once.
-            self.assertIn("> needed: the team's budget", prompt)
-            self.assertNotIn("Missing fact 2", prompt)
+            # Each marked gap and its word-for-word repeat reach the prompt once.
+            self.assertEqual(prompt.count("> needed: the team's budget"), 1)
+            self.assertEqual(prompt.count("> needed: the deadline"), 1)
+            self.assertNotIn("Missing fact 3", prompt)
 
     def test_a_failed_pass_counts_and_the_council_runs_after_it(self):
         h = self.harness()
@@ -534,15 +538,16 @@ class TestConfidenceUnchanged(unittest.TestCase):
         satisfied = self.state([ct.reply("sufficient")])
         marked = self.state([ct.reply("insufficient", [blocking("fact A")]),
                              ct.reply("sufficient")], marks=[1])
+        # An open gap now caps the label at medium instead of forcing inconclusive.
         failed = self.state([fo.timeout()])
         self.assertEqual((satisfied["status"], marked["status"], failed["status"]),
                          ("satisfied", "unresolved", "failed"))
         # A clean run of four with a satisfied checker is High; an unresolved
-        # checker (a mark) is Inconclusive; a failed checker is Medium.
+        # checker (a mark) is Medium; a failed checker is Medium.
         self.assertEqual(cft.label(cft.make_run(), satisfied), "high")
-        self.assertEqual(cft.label(cft.make_run(), marked), "inconclusive")
+        self.assertEqual(cft.label(cft.make_run(), marked), "medium")
         self.assertEqual(cft.label(cft.make_run(), failed), "medium")
-        self.assertEqual(cft.label(cft.make_run(conditional=True), marked), "inconclusive")
+        self.assertEqual(cft.label(cft.make_run(conditional=True), marked), "medium")
 
 
 if __name__ == "__main__":

@@ -55,9 +55,9 @@ TWO_GAPS = {
     "verdict": "insufficient",
     "gaps": [
         {"needed": "the team's budget", "why": "if it is small the answer is no, if large yes",
-         "where": "user", "blocking": True},
+         "where": "user"},
         {"needed": "the deadline", "why": "if near the answer is no, if far yes",
-         "where": "file", "blocking": False},
+         "where": "file"},
     ],
     "leading_language": ["obviously"],
 }
@@ -953,9 +953,10 @@ class TestMarks(Base):
             outcome = h.orch.run(run_id)
         self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
         gaps = spy.call_args.kwargs["unresolved_gaps"]
-        # The repeat has the marked gap's needed text, so it is treated as marked.
-        self.assertEqual([g["needed"] for g in gaps], ["the team's budget"])
-        self.assertTrue(gaps[0]["user_does_not_know"])
+        # The repeat has the marked gap's needed text, so it is treated as marked
+        # and listed once, after the gap still open; every gap is unresolved.
+        self.assertEqual([g["needed"] for g in gaps], ["the deadline", "the team's budget"])
+        self.assertEqual([g["user_does_not_know"] for g in gaps], [False, True])
         self.assertIn(orchestrator.CONDITIONAL_ANSWER_NOTE, outcome.sentences)
 
 
@@ -988,8 +989,8 @@ class TestResultParts(Base):
         self.assertEqual(parts["gaps"][0]["needed"], "the team's budget")
         self.assertEqual(parts["leading_language"], ["obviously"])
         self.assertNotIn("askable", parts)
-        self.assertEqual(parts["open"], [1])
-        self.assertEqual(parts["notes"], [2])
+        self.assertEqual(parts["open"], [1, 2])
+        self.assertNotIn("notes", parts)
         self.assertEqual(parts["dont_know"], [])
         self.assertEqual((parts["passes_used"], parts["passes_allowed"]), (1, 2))
         self.assertEqual(len(parts["adjustments"]), len(validated.adjustments))
