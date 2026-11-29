@@ -26,6 +26,7 @@ import sys
 import tempfile
 import tokenize
 import unittest
+from datetime import datetime, timezone
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)
@@ -197,6 +198,22 @@ RULE_ANCHORS = (
      "line of a result is for your own use and is not relayed"),
     ("where the run was saved is said only on request",
      "Say where the run was saved only when the user asks"),
+    ("a call whose result never came may have run on and been charged",
+     "tell the user the run may have gone on, finished and been charged"),
+    ("that rule is never used while a result will still arrive by itself",
+     "this rule is for one that will not, so never use it while you wait"),
+    ("whether such a run ran and what it cost are never said from memory",
+     "Never say from memory that it did not run or what it cost"),
+    ("such a call is not sent again and no run is started to find out",
+     "Never send that call again or start a run to find out"),
+    ("such a run is read back through council_details",
+     "With the run id, read `overview`, then `costs`, through `council_details`"),
+    ("a run still working is read again only when the user asks",
+     "`council_running`, still working, so read it again when the user asks"),
+    ("with no run id the user is told where the ledger and the saved runs are",
+     "With no run id, say so, and that the spend ledger and saved runs folder"),
+    ("options is a list of plain strings, never objects",
+     "a list of plain strings, one per candidate answer, never objects"),
 )
 
 # Where the skill lists the sections of council_details.
@@ -610,6 +627,50 @@ def check_council_question_rule(root):
     return problems
 
 
+# The standing rule on a council call whose result never came: the sections it
+# reads, the phases of a saved run it explains, and the settings that tell the
+# user where the spend ledger and the saved runs are.
+INTERRUPTED_RULE = "When a council call was interrupted or its result never came"
+INTERRUPTED_SECTIONS = ("overview", "costs")
+INTERRUPTED_PHASES = (storage.PHASE_FINISHED, storage.PHASE_COUNCIL_RUNNING)
+INTERRUPTED_SETTINGS = ("ledger_path", "runs_dir")
+# The package section's bullet on options, and the form the package check accepts.
+OPTIONS_BULLET = "- `options`: "
+OPTIONS_FORM = "a list of plain strings, one per candidate answer, never objects"
+
+
+def check_interrupted_rule(root):
+    """The rule is a numbered standing rule above the flow, and it names the
+    code's sections, phases and chairman item and the manifest's settings."""
+    text = read_text(root, SKILL_FILE) or ""
+    rules = text.split("## Rules that protect money and data", 1)[-1].split("## The flow", 1)[0]
+    lines = [line for line in rules.splitlines()
+             if NUMBERED_LINE.match(line) and INTERRUPTED_RULE in line]
+    if not lines:
+        return ["the rule on a call whose result never came is not a numbered standing rule"]
+    named = set(BACKTICKED.findall(lines[0]))
+    problems = ["the rule on a call whose result never came does not name `%s`" % word
+                for word in INTERRUPTED_SECTIONS + INTERRUPTED_PHASES
+                + (storage.CHAIRMAN_ITEM, SERVER.TOOL_DETAILS) if word not in named]
+    settings = read_json(root, MANIFEST_FILE).get("userConfig", {})
+    for setting in INTERRUPTED_SETTINGS:
+        if setting not in settings:
+            problems.append("the manifest has no setting %s" % setting)
+        if not word_pattern(setting).search(lines[0]):
+            problems.append("the rule on a call whose result never came does not name %s" % setting)
+    return problems
+
+
+def check_options_form(root):
+    """The package section's options bullet states the form the code accepts."""
+    text = read_text(root, SKILL_FILE) or ""
+    section = text.split("## Building the package", 1)[-1].split("## Reading a result", 1)[0]
+    if not any(line.startswith(OPTIONS_BULLET) and OPTIONS_FORM in line
+               for line in section.splitlines()):
+        return ["the options bullet does not say that options is %s" % OPTIONS_FORM]
+    return []
+
+
 def check_section_list(root):
     """The sections the skill lists for council_details equal the code's."""
     _, _, body = read_frontmatter(read_text(root, SKILL_FILE))
@@ -738,6 +799,24 @@ class SkillFileTest(unittest.TestCase):
 
     def test_staleness_limit_is_the_manifest_default_with_its_setting(self):
         self.assertEqual(check_staleness_days(REPO_ROOT), [])
+
+    def test_rule_on_a_result_that_never_came_uses_the_code_words(self):
+        self.assertTrue(set(INTERRUPTED_SECTIONS) <= set(storage.SECTIONS))
+        self.assertTrue(set(INTERRUPTED_PHASES) <= set(storage.PHASES))
+        self.assertEqual(check_interrupted_rule(REPO_ROOT), [])
+
+    def test_options_form_is_the_one_the_package_check_accepts(self):
+        self.assertEqual(check_options_form(REPO_ROOT), [])
+        # Synthetic arguments: any aware time, any limit, an absolute folder.
+        args = {"staleness_days": 30, "now": datetime(2026, 1, 2, tzinfo=timezone.utc),
+                "runs_dir": os.path.join(os.path.abspath(os.sep), "runs-not-used")}
+        question = "Which format fits the queue?"
+        accepted = package.validate_package(
+            {"question": question, "options": ["JSON Lines", "CSV"]}, **args)
+        self.assertEqual(accepted.options, ("JSON Lines", "CSV"))
+        with self.assertRaises(package.PackageError):
+            package.validate_package(
+                {"question": question, "options": [{"label": "JSON Lines"}]}, **args)
 
 
 class ReaderTest(unittest.TestCase):
@@ -1185,6 +1264,27 @@ class PlantedFaultTest(unittest.TestCase):
     def test_ask_without_the_prescribed_words_is_caught(self):
         self.assert_plant_fails(check_council_question_rule, lambda r: replace_text(
             r, SKILL_FILE, ASK_WORDS, '"What question should I put to the council?"'))
+
+    def test_rule_on_a_result_that_never_came_moved_into_the_flow_is_caught(self):
+        def plant(root):
+            text = read_text(root, SKILL_FILE)
+            line = next(l for l in text.splitlines() if INTERRUPTED_RULE in l)
+            text = text.replace(line + "\n", "", 1)
+            write_text(root, SKILL_FILE, text.replace(
+                "## Building the package", line.split(". ", 1)[1] + "\n\n## Building the package", 1))
+        self.assert_plant_fails(check_interrupted_rule, plant)
+
+    def test_rule_on_a_result_that_never_came_with_a_phase_the_code_lacks_is_caught(self):
+        self.assert_plant_fails(check_interrupted_rule, lambda r: replace_text(
+            r, SKILL_FILE, "`council_running`", "`running`"))
+
+    def test_rule_on_a_result_that_never_came_without_the_ledger_setting_is_caught(self):
+        self.assert_plant_fails(check_interrupted_rule, lambda r: replace_text(
+            r, SKILL_FILE, "ledger_path", "ledger"))
+
+    def test_options_bullet_without_the_form_is_caught(self):
+        self.assert_plant_fails(check_options_form, lambda r: replace_text(
+            r, SKILL_FILE, OPTIONS_FORM, "the candidate answers"))
 
     def test_fifth_details_section_is_caught(self):
         self.assert_plant_fails(check_section_list, lambda r: replace_text(
