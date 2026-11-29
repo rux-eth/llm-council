@@ -53,9 +53,21 @@ REQUIRED = (
      "step 7 if you rewrote a phrase, else step 8"),
     ("an unchanged package goes to the council run", "step 7 if the package changed, else step 8"),
     ("a credit stop is relayed as a stop", "\"OpenRouter refused a call because\""),
+    ("a stale source goes where only the checker sees it",
+     "Put it in `held_back`, which only the checker sees."),
+    ("the package names held_back", "`sources`, `held_back`, `options`"),
+    ("a confirmed held-back source moves to the sources",
+     "a held-back source the user confirmed moves to `sources`"),
+    ("a stale refusal moves the sources to held_back",
+     "put the sources the sentence lists in `held_back`"),
+    ("a project folder file is the user's own material",
+     "or a project folder file no model wrote"),
+    ("only a file from outside the project folder is undetermined",
+     "`undetermined`: a file outside the project folder whose origin is unknown"),
 )
 # Old rules this skill replaced.
-ABSENT = ("offered once per run", "Ask nothing more in this run", "up to three prompts",
+ABSENT = ("a source the user did not confirm stays out", "a file you found yourself",
+          "offered once per run", "Ask nothing more in this run", "up to three prompts",
           "Gaps only the user can fill", "never resend an unchanged package")
 # Result lines the skill quotes, each the start of a line the server writes.
 QUOTED_LINES = ("Blocking gaps still open", "Gaps the user does not know",

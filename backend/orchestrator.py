@@ -688,7 +688,9 @@ class Orchestrator(object):
 
     def _estimate(self, cfg, pkg, models, pass_limit):
         return costs.estimate_run(
-            package_bytes=len(pkg.rendering.encode("utf-8")),
+            # The checker's rendering is the larger of the two, so the
+            # estimate never falls short for held-back sources.
+            package_bytes=len(pkg.checker_rendering.encode("utf-8")),
             council_models=cfg.council_models,
             chairman_model=cfg.chairman_model,
             checker_model=cfg.checker_model,
@@ -708,7 +710,7 @@ class Orchestrator(object):
 
     def _run_pass(self, cfg, call, pkg, state, dont_know, pass_limit):
         return checker.run_pass(
-            pkg.rendering, state=state, dont_know=dont_know, model=cfg.checker_model,
+            pkg.checker_rendering, state=state, dont_know=dont_know, model=cfg.checker_model,
             pass_limit=pass_limit, api_key=cfg.openrouter_api_key,
             timeout=cfg.request_timeout_seconds, max_output_tokens=cfg.max_output_tokens,
             transport=call.watch, clock=self.clock, reasoning_effort=cfg.reasoning_effort)

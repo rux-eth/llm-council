@@ -179,7 +179,9 @@ _RUN_ID_PROPERTY = {"type": "string", "description": "The run id exactly as coun
 _PACKAGE_PROPERTY = {
     "type": "object",
     "description": ("The context package: the question, the facts, the sources with their "
-                    "labels and dates, and optionally the options and the stance record."),
+                    "labels and dates, and optionally the held-back sources (past the "
+                    "staleness limit; shown to the checker only), the options and the "
+                    "stance record."),
 }
 
 TOOLS = [

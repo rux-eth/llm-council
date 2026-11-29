@@ -200,7 +200,7 @@ A value outside its limits is refused by name before any paid call.
 
 ## The context checker and the confidence label
 
-A context checker reads each question's context before the council runs. It can pass context that is still missing something, so a clean check is weak evidence that the context is complete. A source in the package can steer the checker. A file older than the `staleness_days` setting must be confirmed as current before a run.
+A context checker reads each question's context before the council runs. It can pass context that is still missing something, so a clean check is weak evidence that the context is complete. A source in the package can steer the checker. A file older than the `staleness_days` setting must be confirmed as current before a run. Until you confirm it, such a file is shown to the checker but never to the council, so the checker can ask whether it is still valid when the answer depends on it. A file in the project folder that no model wrote counts as your own material for the confidence label.
 
 The confidence label is computed in code as the lowest label any signal allows: the chairman's count of agreeing answers, the reviewers' rankings, the checker's result, the checker's second look and the labels of the supplied sources. The chairman may then lower it by one step but never raise it.
 
