@@ -62,6 +62,9 @@ REQUIRED = (
      "put the sources the sentence lists in `held_back`"),
     ("a project folder file is the user's own material",
      "or a project folder file no model wrote"),
+    ("a file's excerpt is copied word for word", "excerpt, word for word, as `content`"),
+    ("cut parts go in cut, marked", "cut parts go in `cut`, marked `[…]`"),
+    ("a stated fact keeps the user's own words", "dated today, in the user's own words"),
     ("only a file from outside the project folder is undetermined",
      "`undetermined`: a file outside the project folder whose origin is unknown"),
 )

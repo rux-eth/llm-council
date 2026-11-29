@@ -137,6 +137,9 @@ LINE_NOTES = ("Notes, gaps that are not blocking and are never asked: {count}, t
 LINE_DONT_KNOW = ("Gaps the user does not know, closed for the rest of the run: {count}; each "
                   "is quoted below.")
 LINE_LEADING = "Leading language found in this pass: {count} entries, quoted below."
+LINE_LEADING_SOURCE = ("A flagged phrase inside a source's text is never reworded: move it to that "
+                       "source's cut, put any position in stance_record and restate any fact it "
+                       "holds in facts.")
 LINE_ADJUSTMENTS = ("Source labels the plugin changed: {count}; each submitted label and "
                     "reason is quoted below.")
 LINE_ESTIMATE = "Estimate: {message}"
@@ -417,6 +420,7 @@ def compose_outcome(outcome):
             quote(HEADING_DONT_KNOW.format(index=index), gap.get("needed"))
     if parts.get("leading_language"):
         head.append(LINE_LEADING.format(count=len(parts["leading_language"])))
+        head.append(LINE_LEADING_SOURCE)
         for entry in parts["leading_language"]:
             quote(HEADING_LEADING, entry)
     if "passes_used" in parts:

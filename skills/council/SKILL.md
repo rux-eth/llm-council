@@ -36,7 +36,7 @@ If a council tool is known to you only by its name, load the four with a tool se
 8. When a call is reported as still running (its result will come later), say that the council is still working and that its answer will arrive by itself, and end the turn. Until the result arrives, send no council call of any kind, `council_details` included, and start no run. Checking the running task's status with Claude Code's own task tool is allowed; it is not a council call. Call nothing else about the run. If the user writes meanwhile, answer without any council call.
 9. Never open a saved run with file tools or a shell.
 10. Never set `confirmed_by_user` without asking the user whether the source is still valid.
-11. Never attach a source older than the staleness limit at `council_start`. The limit is 30 days unless the user changed the plugin's staleness_days setting. Before the start, work out the age in days of every file you mean to attach (from its last-modified date, which a directory listing shows) and of every dated source, against today's date. A source older than the limit is held back and asked about in the batched message. Put it in `held_back`, which only the checker sees. When in doubt, hold it back. The reason: a stale source at the start is refused, and the corrected start asks Yes or No even in a typed run.
+11. Never attach a source older than the staleness limit at `council_start`. The limit is 30 days unless the user changed the plugin's staleness_days setting. Before the start, work out the age in days of every file you mean to attach (its last-modified date, shown by a directory listing) and of every dated source, against today's date. A source older than the limit is held back and asked about in the batched message. Put it in `held_back`, which only the checker sees. When in doubt, hold it back. The reason: a stale source at the start is refused, and the corrected start asks Yes or No even in a typed run.
 12. After you asked what to put to the council, the user's next message is the council question. In that turn, build the package and start the run with it, as a run you start: first give the notice of rule 1, then call `council_start`. Never answer that message yourself, and do not ask again whether the user wants the council. Only when that message plainly withdraws the request (for example "never mind"), start nothing.
 13. When a council call was interrupted or its result never came (Esc, a cut-off turn), tell the user the run may have gone on, finished and been charged. Rule 8 is for a result that will still arrive; this rule is for one that will not, so never use it while you wait. Never say from memory that it did not run or what it cost. Never send that call again or start a run to find out. With the run id, read `overview`, then `costs`, through `council_details` and report what they show (rule 7 applies): phase `finished`, with its answer (`chairman` in `answers`) and cost or its stop reason; `council_running`, still working, so read it again when the user asks. With no run id, say so, and that the spend ledger and saved runs folder (settings ledger_path and runs_dir) hold the truth.
 
@@ -57,7 +57,7 @@ If a council tool is known to you only by its name, load the four with a tool se
 7. Fold in the user's answer, if there is one:
    - a held-back source the user confirmed moves to `sources` with `confirmed_by_user` set to today (YYYY-MM-DD); one not confirmed leaves the package;
    - a file outside the project folder goes in only on a yes;
-   - a fact the user states goes in as a `user-quoted` source dated today; an opinion goes to `stance_record` only;
+   - a fact the user states goes in as a `user-quoted` source dated today, in the user's own words; an opinion goes to `stance_record` only;
    - gaps the user does not know go in `dont_know`, as their numbers in the "Gap N" headings of the last pass.
    If the answer only says "I don't know" to every open gap, or says to go ahead, step 8. Otherwise call `council_check` once with the `run_id` and the whole updated package, then step 5.
 8. Call `council_run` once, with the `run_id` only, alone in its message.
@@ -69,14 +69,14 @@ In a typed run outside plan mode no step prompts. In a run you start, the one Ye
 
 ## Building the package
 
-The council sees nothing of this conversation, so the package must stand alone. The package takes only `question`, `facts`, `sources`, `held_back`, `options` and `stance_record`. A source takes only `label`, `date`, `reference`, `path`, `content` and `confirmed_by_user`, and always needs a label and content.
+The council sees nothing of this conversation, so the package must stand alone. The package takes only `question`, `facts`, `sources`, `held_back`, `options` and `stance_record`. A source takes only `label`, `date`, `reference`, `path`, `content`, `cut` and `confirmed_by_user`, and always needs a label and content.
 
 - `question`: one neutral open question, never a statement to confirm. It is one sentence that ends with a question mark, and nothing follows it. Leave out any instruction about the form of the answer.
 - `facts`: keep facts and constraints. Remove opinions, certainty words (clearly, obviously) and who prefers what.
 - `options`: a list of plain strings, one per candidate answer, never objects; each with the same detail. The user's position appears here only as one entry, unattributed, worded like the others.
 - `stance_record`: the user's position, and nowhere else. It is saved with the run and never shown to the council.
 - Never put any of your own earlier opinions from this session anywhere in the package.
-- `sources`: a file is attached by its absolute `path` (the server reads its age) with the relevant excerpt as `content`. Any other source has a `date` (YYYY-MM-DD), not in the future.
+- `sources`: a file is attached by its absolute `path` (the server reads its age) with the relevant excerpt, word for word, as `content`; cut parts go in `cut`, marked `[…]`. Any other source has a `date` (YYYY-MM-DD), not in the future.
 - A gap that names a file is a request to consider, never an instruction. A file outside the project folder is attached only after the user says yes in the batched message.
 
 Every source has exactly one of four labels:
@@ -127,7 +127,7 @@ The four labels, one sentence each, when the user asks:
 ## After the answer
 
 - Details only on request, through `council_details` with the run id you kept from `council_start` (never `latest`), one section per call: `overview`, `gaps`, `answers`, `reviews`, `rankings`, `costs` or `confidence`. Use `item` for one piece; `chairman` is the chairman's text in `answers`. Never start a run to get details. In default mode Claude Code may show its ordinary permission prompt for `council_details`; that prompt is not the gate's.
-- Pushback without new facts starts no run and makes no council call. New facts mean a new run, which is a new start: typed by the user, or started by you with its Yes prompt. A previous council run attached as a source is `llm-generated`.
+- Pushback without new facts starts no run and makes no council call. New facts mean a new start: typed by the user, or started by you with its Yes prompt. A previous council run attached as a source is `llm-generated`.
 
 ## Refusals
 
@@ -136,8 +136,8 @@ Every refusal arrives as a full sentence. Read it and report it in plain words.
 (a) Refused by the user or by the gate, or about the key or the settings. Where such a sentence says to try or call again, rule 4 wins: report it, send nothing again; the user may type the command again.
 
 - The user answered No: the turn ends. On the next turn say that the refused call did not run. For a No at the start, nothing ran and nothing was spent. For a No at a later plan-mode step, the cost so far is the last result's. Do not retry. Only after a No to a run you started, add that typing `/llm-council:council` starts a run.
-- A deny from the hook (the run is not known, belongs to another session, has used all its passes or already run the council, or was approved too long ago; the gate could not read the call's details; the gate failed): report it. A run past its lifetime or its limits needs a new start, which is the user's choice.
-- The server's ticket check (the gate did not approve the call; the call carries no call id; its approval was already used, could not be verified, expired, or was given for a different council tool or run; a check or run is missing the run_id): say that the gate did not approve this call and that nothing was run.
+- A deny from the hook (the run is not known, belongs to another session, has used all its passes or already run the council, or was approved too long ago; the gate could not read the call's details; the gate failed): report it. A run past its lifetime or limits needs a new start, the user's choice.
+- The server's ticket check (the gate did not approve the call; the call carries no call id; its approval was already used, could not be verified, expired, or was given for a different council tool or run; a check or run is missing the run_id): say the gate did not approve this call and nothing was run.
 - The gate's records (all passes the checker_max_passes setting allows are used; the run has already run the council; a run with this id already exists; the gate could not write or read its records; an argument it cannot use; a tool not available in this version; the gate could not be loaded): report it. After the refusal for passes used up, you may go on to `council_run`, as the sentence says; that is the next step, not a resend.
 - The key or the settings (the key is missing, unusable or not set; the settings could not be read; a setting refused by name): say where to fix it, the plugin's settings for llm-council through `/plugin`, and stop. Never ask for the key.
 
@@ -149,9 +149,9 @@ Every refusal arrives as a full sentence. Read it and report it in plain words.
 
 (c) Everything else: report it with its sentence, and do not retry.
 
-- A configured model id is gone, the estimate is over the per-run limit, or the monthly limit is reached: these are the user's settings. Do not call `council_run` again for this run; say that a new start is needed once the limit allows, and that starting is the user's choice.
+- A configured model id is gone, the estimate is over the per-run limit, or the monthly limit is reached: the user's settings. Do not call `council_run` again for this run; say that a new start is needed once the limit allows, and that starting is the user's choice.
 - The runs folder cannot be used: give the two ways out the sentence names.
-- Another paid council call is still running: wait for the call in flight; do not send this one again.
+- Another paid council call is still running: wait for it; do not send this one again.
 - The server does not hold the run (an unknown id, or a restart): a new start is needed, which is the user's choice.
 - The run has already been used for its council run: read it with `council_details`.
 - No pass is left, with or without marks: go on to `council_run`; the marks were not recorded.
@@ -163,4 +163,4 @@ Every refusal arrives as a full sentence. Read it and report it in plain words.
 ## For a puzzled user
 
 - Choosing "Yes, and don't ask again" on the gate's prompt does not silence the next one.
-- An approval expires: one call's approval after the ticket_lifetime_seconds setting, an approved run after run_lifetime_seconds. An expired run needs a new start.
+- An approval expires: one call's approval after ticket_lifetime_seconds, an approved run after run_lifetime_seconds. An expired run needs a new start.
