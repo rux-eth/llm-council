@@ -605,7 +605,7 @@ def _checker_message(rendering, marked):
         return text
     lines = [CHECKER_MARKED_INTRO]
     for mark in marked:
-        lines.extend(QUOTE_LINE_PREFIX + line for line in mark["needed"].split("\n"))
+        lines.extend(_quoted_lines(mark["needed"]))
     return text + "\n\n" + "\n".join(lines)
 
 

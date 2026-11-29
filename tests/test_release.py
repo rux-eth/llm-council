@@ -674,9 +674,10 @@ def preset_table_problems(text, presets, defaults):
 
 def paid_call_counts(defaults):
     """(fewest at the defaults, most at the defaults, most at the highest pass
-    limit). At four council models, a default of two passes and a highest of
-    three: 2 x 4 + 1 + 1 + 1 = 11, 2 x 4 + 1 + 2 + 1 = 12, 2 x 4 + 1 + 3 + 1
-    = 13."""
+    limit). Fewest is one checker pass; most is the default pass limit; the
+    last is the highest pass limit. At four council models, a default of four
+    passes and a highest of six: 2 x 4 + 1 + 1 + 1 = 11, 2 x 4 + 1 + 4 + 1 =
+    14, 2 x 4 + 1 + 6 + 1 = 16."""
     fixed = (CALLS_PER_COUNCIL_MODEL * len(defaults["council_models"]) + CHAIRMAN_CALLS
              + SECOND_LOOK_CALLS)
     return (fixed + FIRST_CHECKER_PASS, fixed + defaults[PASSES_KEY],
