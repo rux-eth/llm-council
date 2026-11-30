@@ -43,20 +43,20 @@ TABLE = {
         "per_run_limit_usd": 1.0,
     },
     "balanced": {
-        "council_models": ("~openai/gpt-sol-latest", "~google/gemini-pro-latest",
-                           "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
+        "council_models": ("~openai/gpt-sol-latest", "~google/gemini-flash-latest",
+                           "~anthropic/claude-sonnet-latest", "meta/muse-wonder"),
         "chairman_model": "~anthropic/claude-opus-latest",
         "checker_model": "~google/gemini-pro-latest",
         "reasoning_effort": "medium",
         "per_run_limit_usd": 2.0,
     },
     "max": {
-        "council_models": ("~openai/gpt-astra-latest", "~anthropic/claude-fable-latest",
-                           "~google/gemini-pro-latest", "~x-ai/grok-latest"),
+        "council_models": ("~openai/gpt-astra-latest", "google/gemini-4-neon",
+                           "~anthropic/claude-opus-latest", "meta/muse-wonder"),
         "chairman_model": "~anthropic/claude-fable-latest",
-        "checker_model": "~google/gemini-pro-latest",
+        "checker_model": "~anthropic/claude-fable-latest",
         "reasoning_effort": "high",
-        "per_run_limit_usd": 3.0,
+        "per_run_limit_usd": 10.0,
     },
     "karpathy": {
         "council_models": ("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
@@ -73,7 +73,7 @@ GOVERNED = ("council_models", "chairman_model", "checker_model", "reasoning_effo
 NOT_GOVERNED = {"estimate_reasoning_multiplier": 3.0, "max_output_tokens": 16000,
                 "monthly_limit_usd": 20.0, "checker_max_passes": 4}
 
-# List prices of the 11 ids in US dollars per token (prompt, completion).
+# List prices of the 14 ids in US dollars per token (prompt, completion).
 PRICES = {
     "~openai/gpt-luna-latest": ("0.0000001", "0.0000005"),
     "~anthropic/claude-haiku-latest": ("0.0000001", "0.0000005"),
@@ -86,6 +86,9 @@ PRICES = {
     "~anthropic/claude-opus-latest": ("0.000004", "0.00002"),
     "~openai/gpt-astra-latest": ("0.000008", "0.00004"),
     "~anthropic/claude-fable-latest": ("0.000008", "0.00004"),
+    "google/gemini-4-neon": ("0.000003", "0.000015"),
+    "~google/gemini-flash-latest": ("0.0000015", "0.0000075"),
+    "meta/muse-wonder": ("0.000004", "0.00002"),
 }
 EFFORTS = ["low", "medium", "high"]
 MARKER = "LIST-TEXT-MARKER-7f3a"
@@ -103,7 +106,7 @@ def load(**values):
 
 
 def price_list(prompt=None, completion=None, drop=(), reasoning=None):
-    """The 11 ids with their prices (or one flat price), each listing every level."""
+    """The 14 ids with their prices (or one flat price), each listing every level."""
     entries = []
     for model_id, (p, c) in PRICES.items():
         if model_id in drop:
@@ -278,7 +281,7 @@ class TestResolution(unittest.TestCase):
 # -- The model list ---------------------------------------------------------
 
 class TestModelIds(ot.Base):
-    def test_every_preset_passes_against_the_eleven_ids(self):
+    def test_every_preset_passes_against_the_fourteen_ids(self):
         for name in NAMES:
             with self.subTest(preset=name):
                 check = config.check_model_ids(load(preset=name), listing(price_list()))
@@ -329,18 +332,22 @@ class TestEstimates(unittest.TestCase):
         #   + 6500 x 2e-6 = 0.007 + 0.07 + 0.025 + 0.002 + 0.013 = 0.117; out
         #   2 x 4500 x 66e-6 + 4 x 4500 x 10e-6 = 0.594 + 0.18; total 0.891; cap
         #   2 x 8000 x 66e-6 + 4 x 8000 x 10e-6 = 1.376; 1.493.
-        # balanced: in 0.004 + 0.04 + 12500 x 4e-6 + 0.002 + 0.013 = 0.109; out
-        #   2 x 4500 x 36e-6 + 4500 x 20e-6 + 3 x 4500 x 10e-6 = 0.324 + 0.09
-        #   + 0.135; total 0.658; cap 0.576 + 0.16 + 0.24 + 0.109 = 1.085.
-        # max: in 0.01 + 0.1 + 12500 x 8e-6 + 0.002 + 0.013 = 0.225; out 2 x 4500
-        #   x 96e-6 + 4500 x 40e-6 + 0.135 = 0.864 + 0.18 + 0.135; total 1.404;
-        #   cap 1.536 + 0.32 + 0.24 + 0.225 = 2.321.
+        # balanced (members 9.5e-6 in, 47.5e-6 out): in 500 x 9.5e-6 + 5000 x
+        #   9.5e-6 + 12500 x 4e-6 + 0.002 + 0.013 = 0.00475 + 0.0475 + 0.05 +
+        #   0.015 = 0.11725; out 2 x 4500 x 47.5e-6 + 4500 x 20e-6 + 3 x 4500 x
+        #   10e-6 = 0.4275 + 0.09 + 0.135; total 0.76975; cap 0.76 + 0.16 + 0.24
+        #   + 0.11725 = 1.27725.
+        # max (members 19e-6 in, 95e-6 out; chairman and checker 8e-6, 40e-6):
+        #   in 500 x 19e-6 + 5000 x 19e-6 + 12500 x 8e-6 + 1000 x 8e-6 + 6500 x
+        #   8e-6 = 0.0095 + 0.095 + 0.1 + 0.008 + 0.052 = 0.2645; out 2 x 4500 x
+        #   95e-6 + 4 x 4500 x 40e-6 = 0.855 + 0.72; total 1.8395; cap 2 x 8000 x
+        #   95e-6 + 4 x 8000 x 40e-6 = 1.52 + 1.28; 3.0645.
         # budget: in 500 x 1.75e-6 + 5000 x 1.75e-6 + 12500 x 2e-6 + 0.002 +
         #   0.013 = 0.049625; out 2 x 4500 x 6e-6 + 4500 x 10e-6 + 0.135 = 0.054
         #   + 0.045 + 0.135; total 0.283625; cap 0.096 + 0.08 + 0.24 + 0.049625
         #   = 0.465625.
-        expected = {"karpathy": ("0.891", "1.493"), "balanced": ("0.658", "1.085"),
-                    "max": ("1.404", "2.321"), "budget": ("0.283625", "0.465625")}
+        expected = {"karpathy": ("0.891", "1.493"), "balanced": ("0.76975", "1.27725"),
+                    "max": ("1.8395", "3.0645"), "budget": ("0.283625", "0.465625")}
         for name, (total, at_cap) in expected.items():
             with self.subTest(preset=name):
                 estimate = self.estimate(name)
@@ -352,7 +359,7 @@ class TestEstimates(unittest.TestCase):
 
 class TestLimits(ot.Base):
     # Prompt price 0 and completion 0.000025 for every id: 12 calls x 4500
-    # tokens x 0.000025 = 1.35, between 1.00 and 2.00 (and below 3.00).
+    # tokens x 0.000025 = 1.35, between 1.00 and 2.00 (and below 10.00).
     FLAT = staticmethod(lambda: price_list(prompt="0", completion="0.000025"))
 
     def test_budget_refuses_at_start_what_karpathy_starts(self):

@@ -40,8 +40,8 @@ PREFIX = "CLAUDE_PLUGIN_OPTION_"
 EXPECTED_DEFAULTS = {
     "preset": "balanced",
     "council_models": (
-        "~openai/gpt-sol-latest", "~google/gemini-pro-latest",
-        "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest",
+        "~openai/gpt-sol-latest", "~google/gemini-flash-latest",
+        "~anthropic/claude-sonnet-latest", "meta/muse-wonder",
     ),
     "chairman_model": "~anthropic/claude-opus-latest",
     "checker_model": "~google/gemini-pro-latest",  # the preset's checker
@@ -608,12 +608,12 @@ class TestManifestAgreement(unittest.TestCase):
                     self.assertIn(phrase, text)
 
 
-# The whole numbers 1, 2 and 3 are not scanned for. They equal per-run limits of
-# the presets, but they also appear across backend/ as counts, indents, steps and
-# the smallest number of answers, and those cannot be told apart from a limit.
-# A limit written as a decimal (1.0, 2.00, 3.0) is still caught, and so is the
-# monthly limit written as 20.
-WHOLE_NUMBERS_NOT_SCANNED = {1, 2, 3}
+# The whole numbers 1, 2 and 10 are not scanned for. They equal per-run limits
+# of the presets, but they also appear across backend/ as counts, indents, steps,
+# the smallest number of answers and the base of decimal numbers, and those
+# cannot be told apart from a limit. A limit written as a decimal (1.0, 2.00,
+# 10.0) is still caught, and so is the monthly limit written as 20.
+WHOLE_NUMBERS_NOT_SCANNED = {1, 2, 10}
 
 
 def vendor_prefixes(model_ids):
@@ -663,8 +663,8 @@ class TestNoHardcodedSettings(unittest.TestCase):
 
     def test_the_scan_draws_on_the_whole_table(self):
         model_ids, dollars = self.defaults()
-        self.assertEqual(len(model_ids), 11)  # the 11 ids of the four presets
-        self.assertEqual(dollars, {1.0, 2.0, 3.0, 20.0})
+        self.assertEqual(len(model_ids), 14)  # the 14 ids of the four presets
+        self.assertEqual(dollars, {1.0, 2.0, 10.0, 20.0})
         self.assertEqual(vendor_prefixes(["~openai/gpt-x", "x-ai/grok-y"]),
                          {"openai/", "~openai/", "x-ai/", "~x-ai/"})
 
@@ -677,11 +677,11 @@ class TestNoHardcodedSettings(unittest.TestCase):
             'D = "anthropic/some-new-model"\n'
             'E = 1.0\n'
             'F = 2.00\n'
-            'G = 3.0\n'
+            'G = 10.0\n'
             'H = 20\n'
             'I = 1\n'
             'J = 2\n'
-            'K = 3\n'
+            'K = 10\n'
         )
         lines = sorted(line for line, _ in scan_for_hardcoding(planted, model_ids, dollars))
         self.assertEqual(lines, [1, 2, 3, 4, 5, 6, 7, 8])
@@ -842,9 +842,11 @@ class TestModelIdCheck(unittest.TestCase):
         listed = model_entries(*EXPECTED_DEFAULTS["council_models"])
         fake = fake_or.FakeOpenRouter().serve_model_list(listed[1:])
         check = self.run_check(loaded, fake)
-        # The list leaves out the first member; the chairman, Opus, is not a
-        # member, so a list built from the members lacks it as well.
-        self.assertEqual(check.missing, ("~openai/gpt-sol-latest", "~anthropic/claude-opus-latest"))
+        # The list leaves out the first member; the chairman, Opus, and the
+        # checker, the Gemini Pro alias, are not members, so a list built from
+        # the members lacks them as well.
+        self.assertEqual(check.missing, ("~openai/gpt-sol-latest", "~anthropic/claude-opus-latest",
+                                         "~google/gemini-pro-latest"))
 
 
 def tearDownModule():

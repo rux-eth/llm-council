@@ -25,7 +25,7 @@ It is a fork of Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-
 
    Claude may first ask you what it could not find in your files. "I don't know" is a fine answer.
 
-Test runs so far have cost about $0.20 to $0.55 each. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
+Test runs on the lineups before version 0.2.0 cost about $0.25 to $0.80 each; the current default lineup is estimated at $0.87 for a short question and has not been measured yet. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
 
 ## What you get
 
@@ -130,9 +130,9 @@ A run goes like this. Claude builds the context package from the conversation an
 
 At the default settings a run makes 11 to 14 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one to four checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 6, a run makes up to 16.
 
-At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.76, and at $2.39 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `balanced`, and use the prices OpenRouter listed for its five models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.87, and at $2.77 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `balanced`, and use the prices OpenRouter listed for its five models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
 
-Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 167,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
+Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 138,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
 
 Claude usage is extra. Building the context package and relaying the answer use your Claude Code session's own model, on top of what OpenRouter charges. In test sessions, a typed run on a large default model used about $0.70 of Claude usage, and a run in plan mode about $0.53.
 
@@ -175,7 +175,7 @@ Calls made from Code Mode have not been tested; if Claude Code reports them diff
 
 ## What is sent, and to whom
 
-- The question and the context package go to OpenRouter, and from there to the vendors of the configured models: four in every preset, from OpenAI, Google, Anthropic and xAI. The package can hold excerpts of your files.
+- The question and the context package go to OpenRouter, and from there to the vendors of the configured models. Across the four presets these are OpenAI, Google, Anthropic, Meta and xAI; the Presets table names each preset's models. The package can hold excerpts of your files.
 - The record of your stance is saved with the run and never sent to a model.
 - The plugin contacts `openrouter.ai` only. Its client refuses any other host and ignores proxy and certificate settings in the environment. The manifest lists `openrouter.ai` under `network.hosts`; Claude Code shows that list, and the list does not allow or block a host by itself.
 - The plugin sends no telemetry.
@@ -196,17 +196,18 @@ The `runs_dir` and `ledger_path` settings take an absolute path or one that star
 
 ## Presets
 
-The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `balanced`, which sends a medium reasoning effort; `karpathy` keeps the lineup of the original council and sends none, which in test runs let a model think until it ran out of time or of output tokens. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-28, first as expected and then with every call at its full output cap.
+The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `balanced`, which sends a medium reasoning effort; `karpathy` keeps the lineup of the original council and sends none, which in test runs let a model think until it ran out of time or of output tokens. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-30, first as expected and then with every call at its full output cap.
 
 | Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Per-run limit | Estimate | At the cap |
 |---|---|---|---|---|---|---|---|
 | `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | $1.00 | $0.38 | $1.21 |
-| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.76 | $2.39 |
-| `max` | `~openai/gpt-astra-latest`, `~anthropic/claude-fable-latest`, `~google/gemini-pro-latest`, `~x-ai/grok-latest` | `~anthropic/claude-fable-latest` | `~google/gemini-pro-latest` | `high` | $3.00 | $1.51 | $4.75 |
+| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-flash-latest`, `~anthropic/claude-sonnet-latest`, `meta/muse-wonder` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.87 | $2.77 |
+| `max` | `~openai/gpt-astra-latest`, `google/gemini-4-neon`, `~anthropic/claude-opus-latest`, `meta/muse-wonder` | `~anthropic/claude-fable-latest` | `~anthropic/claude-fable-latest` | `high` | $10.00 | $2.23 | $7.18 |
 | `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | $2.00 | $0.99 | $3.20 |
 
-- The `budget` and `max` lineups are best guesses, with no measurement behind them.
+- The `balanced` and `max` lineups were chosen from public leaderboards read on 2026-11-30 (the Artificial Analysis Intelligence Index, the Arena text leaderboard and the Epoch Capabilities Index) and from OpenRouter's prices, not from measured runs of this plugin. `max` takes the strongest model as chairman and checker and the next strongest of four vendors as members, whatever the price; `balanced` takes strong models at a lower price. The `budget` lineup is a best guess.
 - Alias ids, the ones that start with `~`, follow new releases, so the model behind an alias and its price can change without notice.
+- The ids without `~` name one model and stay on it: `google/gemini-4-neon` because Google's Pro alias serves another model, and `meta/muse-wonder`, `google/gemini-3.5-flash-lite` and `x-ai/grok-4.3` because no alias serves them.
 - To pin a model, put exact ids into the model settings; the details of a saved run show the id each call was served by.
 - The `karpathy` preset sends no reasoning effort. Under `budget`, `balanced` or `max` no value means "send none"; to run without one, choose `karpathy` and set the models yourself.
 - An unset `checker_model` is the preset's checker, so the context package goes to that model's vendor even when you changed the other models.

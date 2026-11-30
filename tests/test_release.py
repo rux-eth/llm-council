@@ -126,10 +126,11 @@ KEY_LENGTH_SENTENCE = re.compile(r"key shorter than ([0-9]+) characters")
 CENT = decimal.Decimal("0.01")
 REACH_STEP = 1000
 
-# Prices of the 11 models of the four presets on OpenRouter's list of
-# 2026-11-28, in US dollars per token (prompt, completion). The default
-# preset's (balanced) members: $2 and $10 per million for the first three
-# (the second also the checker), $2 and $6 for the last; its chairman $4 and $20.
+# Prices of the 14 models of the four presets on OpenRouter's list of
+# 2026-11-30, in US dollars per token (prompt, completion). The default
+# preset's (balanced) members: $2 and $10 per million for the first and the
+# third, $1.50 and $7.50 for the second, $4 and $20 for the last; its
+# chairman $4 and $20; its checker $2 and $10.
 # A test checks the default lineup against ids written by hand, so a changed
 # default model makes it fail by name rather than estimate wrongly.
 PRICE_FIXTURE = tuple({"id": model_id, "pricing": {"prompt": prompt, "completion": completion}}
@@ -145,10 +146,13 @@ PRICE_FIXTURE = tuple({"id": model_id, "pricing": {"prompt": prompt, "completion
     ("~openai/gpt-sol-latest", "0.000002", "0.00001"),
     ("~anthropic/claude-opus-latest", "0.000004", "0.00002"),
     ("~anthropic/claude-fable-latest", "0.000008", "0.00004"),
+    ("google/gemini-4-neon", "0.000003", "0.000015"),
+    ("~google/gemini-flash-latest", "0.0000015", "0.0000075"),
+    ("meta/muse-wonder", "0.000004", "0.00002"),
 ))
-DEFAULT_LINEUP_IDS = {"~openai/gpt-sol-latest", "~google/gemini-pro-latest",
-                      "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest",
-                      "~anthropic/claude-opus-latest"}
+DEFAULT_LINEUP_IDS = {"~openai/gpt-sol-latest", "~google/gemini-flash-latest",
+                      "~anthropic/claude-sonnet-latest", "meta/muse-wonder",
+                      "~anthropic/claude-opus-latest", "~google/gemini-pro-latest"}
 
 # The presets section: one row per preset with its members in call order, its
 # chairman, checker, reasoning effort, per-run limit, and its estimate for a
@@ -222,8 +226,9 @@ REQUIRED_STATEMENTS = (
     ("## The permission prompt", "the short form `/council` has been seen to"),
     ("## Saved runs and the spend ledger", "At the default `runs_dir` and `ledger_path`"),
     ("## Using it", "in one of three sessions"),
-    ("## Presets", "The `budget` and `max` lineups are best guesses, with no measurement "
-                   "behind them."),
+    ("## Presets", "not from measured runs of this plugin."),
+    ("## Presets", "The `budget` lineup is a best guess."),
+    ("## Presets", "The ids without `~` name one model and stay on it"),
     ("## Presets", "Alias ids, the ones that start with `~`, follow new releases, so the model "
                    "behind an alias and its price can change without notice."),
     ("## Presets", "To pin a model, put exact ids into the model settings; the details of a "
@@ -981,32 +986,32 @@ class TestCostFigures(unittest.TestCase):
                                                     defaults["checker_model"]}
         self.assertEqual(wanted, DEFAULT_LINEUP_IDS)
         self.assertLessEqual(wanted, set(entry["id"] for entry in PRICE_FIXTURE))
-        self.assertEqual(len(PRICE_FIXTURE), 11)
+        self.assertEqual(len(PRICE_FIXTURE), 14)
 
     def test_the_readme_figures_equal_the_estimate(self):
         self.assertEqual(cost_problems(read_text(REPO_ROOT, README_FILE), shipped_defaults()), [])
 
     def test_the_figures_at_todays_defaults(self):
         # The default preset is balanced. 2,000 bytes is 500 tokens. Input,
-        # with no prompt overhead: answers 500 x (2+2+2+2)e-6 = 0.004; reviews
-        # (500 + 3 x 1500) x 8e-6 = 0.04; chairman (Opus) (500 + 8 x 1500) x
-        # 4e-6 = 0.05; second look (500 + 4 x 1500) x 2e-6 = 0.013; four passes
-        # 4 x 500 x 2e-6 = 0.004; 0.111 in all. Output, 1500 x 3 = 4500 tokens
-        # a call: members 2 x 4500 x (10+10+10+6)e-6 = 0.324; chairman 4500 x
-        # 20e-6 = 0.09; second look and four passes 5 x 4500 x 10e-6 = 0.225;
-        # 0.639. Total 0.750; the prompt overheads add about 0.0078 of input:
-        # 0.76 to the cent. At the cap of 16,000: 2 x 16000 x 36e-6 = 1.152,
-        # 16000 x 20e-6 = 0.32, 5 x 16000 x 10e-6 = 0.8; 2.272 + 0.111 +
-        # 0.0078 = 2.39. The reach: each byte more adds a quarter token to all
-        # 14 calls, whose input prices sum to 8e-6 + 8e-6 + 4e-6 + 2e-6 + 4 x
-        # 2e-6 = 30e-6 a token, so the $2 limit is reached about (2.00 -
-        # 0.758) / 30e-6 x 4 = 165,600 bytes above 2,000, near 167,600, which
-        # rounds down to 167,000.
+        # with no prompt overhead: answers 500 x (2+1.5+2+4)e-6 = 0.00475;
+        # reviews (500 + 3 x 1500) x 9.5e-6 = 0.0475; chairman (Opus) (500 + 8
+        # x 1500) x 4e-6 = 0.05; second look (500 + 4 x 1500) x 2e-6 = 0.013;
+        # four passes 4 x 500 x 2e-6 = 0.004; 0.11925 in all. Output, 1500 x 3
+        # = 4500 tokens a call: members 2 x 4500 x (10+7.5+10+20)e-6 = 0.4275;
+        # chairman 4500 x 20e-6 = 0.09; second look and four passes 5 x 4500 x
+        # 10e-6 = 0.225; 0.7425. Total 0.86175; the prompt overheads add about
+        # 0.0083 of input: 0.87 to the cent. At the cap of 16,000: 2 x 16000 x
+        # 47.5e-6 = 1.52, 16000 x 20e-6 = 0.32, 5 x 16000 x 10e-6 = 0.8; 2.64 +
+        # 0.11925 + 0.0083 = 2.77. The reach: each byte more adds a quarter
+        # token to all 14 calls, whose input prices sum to 9.5e-6 + 9.5e-6 +
+        # 4e-6 + 2e-6 + 4 x 2e-6 = 33e-6 a token, so the $2 limit is reached
+        # about (2.00 - 0.870) / 33e-6 x 4 = 137,000 bytes above 2,000, near
+        # 139,000, which rounds down to 138,000.
         defaults = shipped_defaults()
         estimate = estimate_at(defaults, 2000)
         self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
-                         ("0.76", "2.39"))
-        self.assertEqual(limit_reach(defaults), 167000)
+                         ("0.87", "2.77"))
+        self.assertEqual(limit_reach(defaults), 138000)
 
     def test_answer_length_changed_without_the_readme_is_caught(self):
         defaults = dict(shipped_defaults(), estimate_answer_tokens=1600)
@@ -1083,7 +1088,7 @@ class TestVersions(ScratchCase):
         self.assertEqual(version_problems(root), [])
 
     def test_release_without_a_changelog_is_caught(self):
-        # The repository is at 0.1.0 with its changelog; removing it is caught.
+        # The repository's version has its changelog; removing it is caught.
         self.assert_plant_fails(version_problems,
                                 lambda r: os.remove(path_of(r, CHANGELOG_FILE)))
 
@@ -1312,6 +1317,58 @@ class TestReadmeStatements(unittest.TestCase):
         for phrase in FLAT_STATEMENTS:
             with self.subTest(phrase=phrase):
                 self.assertNotEqual(statement_problems(readme_text() + "\n" + phrase + "\n"), [])
+
+
+# The vendors the shipped presets send the question and the package to, by the
+# prefix of a model id, each with the name the README gives it. Written by
+# hand: a preset that adds a vendor fails here until the README names it.
+SENT_TO_HEADING = "## What is sent, and to whom"
+VENDOR_NAMES = {"openai": "OpenAI", "google": "Google", "anthropic": "Anthropic",
+                "meta": "Meta", "x-ai": "xAI"}
+
+
+def vendors_of(presets):
+    ids = set()
+    for preset in presets:
+        ids.update(preset.council_models)
+        ids.update((preset.chairman_model, preset.checker_model))
+    return set(model_id.split("/", 1)[0].lstrip("~") for model_id in ids)
+
+
+def vendor_problems(text, presets):
+    section = " ".join(readme_sections(text).get(SENT_TO_HEADING, "").split())
+    problems = []
+    for vendor in sorted(vendors_of(presets)):
+        name = VENDOR_NAMES.get(vendor)
+        if name is None:
+            problems.append("the presets use the vendor %r, which has no name here" % vendor)
+        elif name not in section:
+            problems.append("the README's section %r does not name %s" % (SENT_TO_HEADING, name))
+    return problems
+
+
+class TestVendorsNamed(unittest.TestCase):
+    def test_the_repository_passes(self):
+        self.assertEqual(vendor_problems(readme_text(), config.PRESETS), [])
+
+    def test_the_shipped_vendors_by_hand(self):
+        self.assertEqual(vendors_of(config.PRESETS),
+                         {"openai", "google", "anthropic", "meta", "x-ai"})
+
+    def test_each_vendor_dropped_from_the_readme_is_caught(self):
+        for name in VENDOR_NAMES.values():
+            with self.subTest(vendor=name):
+                # Every mention in the section goes, not only the first.
+                text = readme_text()
+                section = readme_sections(text)[SENT_TO_HEADING]
+                planted = text.replace(section, section.replace(name, ""))
+                self.assertNotEqual(vendor_problems(planted, config.PRESETS), [])
+
+    def test_a_new_vendor_in_the_code_only_is_caught(self):
+        import dataclasses
+        presets = tuple(dataclasses.replace(p, chairman_model="lab-q/new-model")
+                        if p.name == "budget" else p for p in config.PRESETS)
+        self.assertNotEqual(vendor_problems(readme_text(), presets), [])
 
 
 class TestPresetTable(unittest.TestCase):

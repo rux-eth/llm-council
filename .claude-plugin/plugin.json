@@ -1,6 +1,6 @@
 {
   "name": "llm-council",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ask a council of language models through OpenRouter and get a short answer with a confidence level.",
   "author": {
     "name": "rux-eth"
@@ -21,7 +21,7 @@
     "preset": {
       "type": "string",
       "title": "Preset",
-      "description": "The named lineup that supplies the council models, the chairman, the checker, the reasoning effort and the per-run limit for any of those settings left empty: budget, balanced, max or karpathy, written in lower case. The budget and max lineups are best guesses.",
+      "description": "The named lineup that supplies the council models, the chairman, the checker, the reasoning effort and the per-run limit for any of those settings left empty: budget, balanced, max or karpathy, written in lower case. No lineup has been measured with this plugin; the README says how each was chosen.",
       "default": "balanced"
     },
     "council_models": {

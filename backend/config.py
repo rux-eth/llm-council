@@ -92,20 +92,21 @@ class Preset:
 
 
 # The shipped lineups. Member order is the call order. Ids that start with
-# "~" are aliases that follow a vendor's newest release.
+# "~" are aliases that follow a vendor's newest release; the other ids name
+# one model, where no alias serves the model wanted.
 PRESETS = (
     Preset("budget",
            ("~openai/gpt-luna-latest", "~anthropic/claude-haiku-latest",
             "google/gemini-3.5-flash-lite", "x-ai/grok-4.3"),
            "~anthropic/claude-sonnet-latest", "~google/gemini-pro-latest", "low", 1.00),
     Preset("balanced",
-           ("~openai/gpt-sol-latest", "~google/gemini-pro-latest",
-            "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
+           ("~openai/gpt-sol-latest", "~google/gemini-flash-latest",
+            "~anthropic/claude-sonnet-latest", "meta/muse-wonder"),
            "~anthropic/claude-opus-latest", "~google/gemini-pro-latest", "medium", 2.00),
     Preset("max",
-           ("~openai/gpt-astra-latest", "~anthropic/claude-fable-latest",
-            "~google/gemini-pro-latest", "~x-ai/grok-latest"),
-           "~anthropic/claude-fable-latest", "~google/gemini-pro-latest", "high", 3.00),
+           ("~openai/gpt-astra-latest", "google/gemini-4-neon",
+            "~anthropic/claude-opus-latest", "meta/muse-wonder"),
+           "~anthropic/claude-fable-latest", "~anthropic/claude-fable-latest", "high", 10.00),
     Preset("karpathy",
            ("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
             "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
