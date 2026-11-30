@@ -16,7 +16,9 @@ exception a real connection would raise.
   replies (`script_model_list`).
 - Reply builders: chat success with canned `usage`, OpenRouter error bodies,
   raw bytes (malformed JSON, non-JSON error bodies), redirects, timeouts and
-  other connection errors.
+  other connection errors; a searched reply (sources as `url_citation`
+  annotations, the search count in `usage.server_tool_use_details`) and a
+  reply that refuses a request carrying `tools` (`RefuseTools`).
 
 The URLs are written out here independently of `backend/openrouter.py`, so a
 wrong URL in the client is caught as an unknown request.
@@ -120,6 +122,53 @@ def chat_reply(content, finish_reason="stop", usage=None, choice_error=None,
         200,
         headers,
     )
+
+
+# -- Web search ---------------------------------------------------------------
+# The shape of a reply to a request that carried the web search tool, as real
+# replies showed it: the sources are annotations on the message, each a
+# "url_citation" holding the address, the title, the result text, two
+# offsets and whether the answer cited it; the number of searches is in
+# usage.server_tool_use_details. A reply made without the tool has neither.
+
+def url_citation(url, title="A synthetic page", content="Synthetic result text.",
+                 start_index=0, end_index=0, uncited=False):
+    """One annotation of type url_citation."""
+    return {"type": "url_citation", "url_citation": {
+        "url": url, "title": title, "content": content, "start_index": start_index,
+        "end_index": end_index, "uncited": uncited}}
+
+
+def searched_body(content, annotations, searches, usage=None, model="example-lab/alpha-1"):
+    """A chat body as a searched reply carries it. `searches` goes into
+    usage.server_tool_use_details as given (any value, for malformed cases);
+    `annotations` likewise into the message."""
+    body = chat_body(content, usage=dict(usage or {}), model=model)
+    body["choices"][0]["message"]["annotations"] = annotations
+    body["usage"]["server_tool_use_details"] = {
+        "web_search_requests": searches, "tool_calls_requested": searches,
+        "tool_calls_executed": searches}
+    return body
+
+
+def searched_reply(content, annotations, searches, usage=None, model="example-lab/alpha-1"):
+    """A 200 reply to a request that carried the web search tool."""
+    return json_reply(searched_body(content, annotations, searches, usage, model))
+
+
+class RefuseTools(object):
+    """A reply that depends on whether the request carries `tools`: `refusal`
+    when it does, `otherwise` when it does not. Either may be a function of
+    the parsed request body."""
+
+    def __init__(self, refusal, otherwise):
+        self.refusal = refusal
+        self.otherwise = otherwise
+
+    def __call__(self, request_json):
+        reply = self.refusal if isinstance(request_json, dict) and "tools" in request_json \
+            else self.otherwise
+        return reply(request_json) if callable(reply) else reply
 
 
 def error_reply(status, message, metadata=None, headers=None, code=None):

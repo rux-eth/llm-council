@@ -8,8 +8,9 @@ arguments. This module reads no settings and imports neither
 
 A run (`run_council`):
 1. Stage 1: every council model answers the context package's rendering
-   independently. A model whose call fails, returns no text, or whose answer
-   was cut off at the output cap, is dropped with its reason. Below
+   independently, with OpenRouter's web search tool when `web_search` is
+   given (stage 1 only). A model whose call fails, returns no text, or whose
+   answer was cut off at the output cap, is dropped with its reason. Below
    `min_answers` the run stops here.
 2. Labels: one set of letters per run, assigned by one shuffle from the
    injected generator; one saved mapping (letter -> model id).
@@ -23,9 +24,11 @@ A run (`run_council`):
    the reviews and the aggregate, and closes with a COUNCIL FIELDS block that
    is parsed and bounded here. The confidence rule applies the lowering request.
 
-No retries: each model is called at most once per stage. Every call leaves a
-record, failed or not, with its cost (None when unknown, never 0), handed to
-the caller's callable as that call completes. The run returns one JSON-ready
+No retries here: each model is called at most once per stage (the client
+alone may send a stage 1 call once more without the search tool, inside that
+one call). Every call leaves a record, failed or not, with its cost (None
+when unknown, never 0), handed to the caller's callable as that call
+completes. The run returns one JSON-ready
 record; an early stop, including a callable that raises, is a returned value,
 not an exception.
 
@@ -81,6 +84,10 @@ CALL_RECORD_KEYS = (
     "index", "stage", "role", "model", "served_model", "ok", "content", "finish_reason",
     "truncated", "usage", "reasoning_tokens", "cost", "cost_known", "reasoning_details",
     "failure", "reason", "prompt_bytes", "started_at", "finished_at",
+    # Web search: offered on the call, searches made (None when unknown), the
+    # sources kept, and whether the tool was dropped for a retry, and why.
+    "web_search", "web_searches", "web_sources", "web_search_dropped",
+    "web_search_dropped_reason",
 )
 
 # -- Labels ----------------------------------------------------------------
@@ -138,12 +145,22 @@ STAGE1_CLOSING_LABELS = (
     "Strongest reason this could be wrong:",
     "What would change it:",
 )
+# With web search on, one paragraph directly before the instruction to
+# answer: search for what may have changed or what the context lacks, give
+# each such fact's web address, and leave the search steps out of the answer
+# (a member was seen to write its progress into the answer).
+WEB_SEARCH_INSTRUCTION = (
+    "You can search the web. Search for a fact that may have changed since your training or "
+    "that the context does not give, and give the web address of each fact you take from a "
+    "search. Do not describe your searches in the answer."
+)
 STAGE1_PROMPT = (
     "You are one member of a council of AI models. Each member answers the same "
     "question independently; you will not see the other answers before you answer.\n\n"
     "The question and its context follow.\n\n"
     "{rendering}\n\n"
     "{conditional}"
+    "{search}"
     "Answer the question. End your answer with these three lines, each filled in:\n"
     + STAGE1_CLOSING_LABELS[0] + " <your answer in one sentence>\n"
     + STAGE1_CLOSING_LABELS[1] + " <one sentence>\n"
@@ -354,12 +371,15 @@ class Caller(object):
     name, record index, exception type) for the run to stop on. The key is
     held here and never recorded. `reasoning_effort` (a level, or None for
     none) goes with every call. A record's `model` is the requested id.
+    `web_search` (an openrouter.WebSearch, or None) is what stage 1 offers;
+    a batch carries it only when it is handed to `batch`.
     """
 
     def __init__(self, *, api_key, timeout, max_output_tokens, transport, clock,
-                 reasoning_effort, on_call_record=None):
+                 reasoning_effort, on_call_record=None, web_search=None):
         self._api_key = api_key
         self._reasoning_effort = reasoning_effort
+        self.web_search = web_search
         self._timeout = timeout
         self._max_output_tokens = max_output_tokens
         self._transport = transport
@@ -371,8 +391,9 @@ class Caller(object):
     def __repr__(self):
         return "Caller(%d calls recorded)" % len(self.records)
 
-    def batch(self, stage, role, calls):
-        """Run `calls` (ChatCall items) in parallel; returns (record, result) pairs in call order."""
+    def batch(self, stage, role, calls, web_search=None):
+        """Run `calls` (ChatCall items) in parallel; returns (record, result) pairs in call order.
+        `web_search` goes with every call of this batch (None sends no tool)."""
         # Counted from the messages handed to the client, before anything is sent.
         sizes = [message_bytes(call.messages) for call in calls]
         started = timestamp_text(self._clock)
@@ -396,6 +417,7 @@ class Caller(object):
                 transport=self._transport,
                 on_result=completed,
                 reasoning_effort=self._reasoning_effort,
+                web_search=web_search,
             )
         finally:
             self.records.extend(pair[0] for pair in pairs if pair is not None)
@@ -425,6 +447,11 @@ class Caller(object):
             "prompt_bytes": size,
             "started_at": started,
             "finished_at": timestamp_text(self._clock),
+            "web_search": data["web_search"],
+            "web_searches": data["web_searches"],
+            "web_sources": [dict(source) for source in data["web_sources"]],
+            "web_search_dropped": data["web_search_dropped"],
+            "web_search_dropped_reason": data["web_search_dropped_reason"],
         }
 
     def _hand_back(self, record):
@@ -451,14 +478,20 @@ def _conditional_text(gaps):
     return CONDITIONAL_BLOCK.format(gaps="\n\n".join(blocks)) + "\n\n"
 
 
-def build_stage1_prompt(rendering, gaps=()):
-    return STAGE1_PROMPT.format(rendering=rendering, conditional=_conditional_text(gaps))
+def build_stage1_prompt(rendering, gaps=(), web_search=False):
+    """The stage 1 prompt; `web_search` true adds WEB_SEARCH_INSTRUCTION."""
+    search = WEB_SEARCH_INSTRUCTION + "\n\n" if web_search else ""
+    return STAGE1_PROMPT.format(rendering=rendering, conditional=_conditional_text(gaps),
+                                search=search)
 
 
 def stage1_collect_answers(rendering, council_models, caller, gaps=()):
-    """Stage 1. Returns (answers, dropped), answers in lineup order."""
-    prompt = build_stage1_prompt(rendering, gaps)
-    pairs = caller.batch(STAGE_ANSWERS, ROLE_MEMBER, [ChatCall(m, _user(prompt)) for m in council_models])
+    """Stage 1. Returns (answers, dropped), answers in lineup order. The
+    caller's web search, when it has one, goes with these calls only."""
+    web_search = caller.web_search
+    prompt = build_stage1_prompt(rendering, gaps, web_search=web_search is not None)
+    pairs = caller.batch(STAGE_ANSWERS, ROLE_MEMBER, [ChatCall(m, _user(prompt)) for m in council_models],
+                         web_search=web_search)
     answers, dropped = [], []
     for record, result in pairs:
         complete = not record["truncated"]
@@ -899,6 +932,7 @@ def run_council(
     unresolved_gaps: Optional[Sequence[Mapping]] = None,
     on_stage1_answers: Optional[Callable[[List[Dict[str, str]]], Any]] = None,
     on_call_record: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    web_search: Optional[openrouter.WebSearch] = None,
 ) -> Dict[str, Any]:
     """Run stages 1 to 3 and return the run record (plain, JSON-ready data).
 
@@ -912,6 +946,9 @@ def run_council(
     receives [{"label", "model", "text"}] after stage 1, before stage 2 (not
     called when the run stops). `on_call_record` receives a copy of each call
     record as that call completes, in completion order, from this thread.
+    `web_search` (an openrouter.WebSearch, or None for none) offers the web
+    search tool to the stage 1 calls only, with the stage 1 prompt's
+    WEB_SEARCH_INSTRUCTION; no review, chairman call or other call gets it.
 
     `status` is one of RUN_STATUSES: "complete"; "stopped_below_min_answers";
     "chairman_failed" (the chairman's call failed, or its reply has no answer
@@ -925,7 +962,7 @@ def run_council(
     gaps = _check_gaps(unresolved_gaps)
     caller = Caller(api_key=api_key, timeout=timeout, max_output_tokens=max_output_tokens,
                     transport=transport, clock=clock, reasoning_effort=reasoning_effort,
-                    on_call_record=on_call_record)
+                    on_call_record=on_call_record, web_search=web_search)
     record = {
         "status": None,
         "stop_reason": None,

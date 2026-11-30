@@ -41,6 +41,7 @@ TABLE = {
         "checker_model": "~google/gemini-pro-latest",
         "reasoning_effort": "low",
         "per_run_limit_usd": 1.0,
+        "web_search": False,
     },
     "balanced": {
         "council_models": ("~openai/gpt-sol-latest", "~google/gemini-flash-latest",
@@ -49,6 +50,7 @@ TABLE = {
         "checker_model": "~google/gemini-pro-latest",
         "reasoning_effort": "medium",
         "per_run_limit_usd": 2.0,
+        "web_search": True,
     },
     "max": {
         "council_models": ("~openai/gpt-astra-latest", "google/gemini-4-neon",
@@ -57,6 +59,7 @@ TABLE = {
         "checker_model": "~anthropic/claude-fable-latest",
         "reasoning_effort": "high",
         "per_run_limit_usd": 10.0,
+        "web_search": True,
     },
     "karpathy": {
         "council_models": ("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
@@ -65,10 +68,11 @@ TABLE = {
         "checker_model": "~google/gemini-pro-latest",
         "reasoning_effort": None,
         "per_run_limit_usd": 2.0,
+        "web_search": False,
     },
 }
 GOVERNED = ("council_models", "chairman_model", "checker_model", "reasoning_effort",
-            "per_run_limit_usd")
+            "per_run_limit_usd", "web_search")
 # Settings no preset governs, with their defaults, by hand.
 NOT_GOVERNED = {"estimate_reasoning_multiplier": 3.0, "max_output_tokens": 16000,
                 "monthly_limit_usd": 20.0, "checker_max_passes": 4}
@@ -239,7 +243,8 @@ class TestResolution(unittest.TestCase):
         self.assertIs(type(load().from_preset), tuple)
         user_values = {"council_models": "lab-a/one,lab-b/two,lab-c/three",
                        "chairman_model": "lab-c/three", "checker_model": "lab-d/four",
-                       "reasoning_effort": "high", "per_run_limit_usd": "1.5"}
+                       "reasoning_effort": "high", "per_run_limit_usd": "1.5",
+                       "web_search": "off"}
         for key, text in user_values.items():
             with self.subTest(key=key):
                 self.assertEqual(set(load(**{key: text}).from_preset), set(GOVERNED) - {key})

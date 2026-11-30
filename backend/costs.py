@@ -26,7 +26,14 @@ per council model, one chairman call, `checker_max_passes` checker passes and
 one second look by the checker. Later calls also read earlier output: a
 review reads the other answers, the chairman reads every answer and review,
 the second look reads every answer, each counted at the assumed answer
-length (never above the cap). A price tier in `pricing.overrides` applies to
+length (never above the cap). With web search (a SearchAllowance), each
+answer call counts every search it is allowed, U: its prompt is billed again
+at each of the U + 1 steps with the tool's overhead T, and each search
+brings back up to R results of C characters, read by every later step, so
+its prompt tokens are (U + 1) x (P + T) + ceil(R x C / bytes_per_token) x
+U(U + 1)/2, where P is its prompt without search; it also adds U times the
+engine's price per search, to the expected figure and to the figure at the
+cap. A price tier in `pricing.overrides` applies to
 a call whose prompt has at least its `min_prompt_tokens`. A price that is
 missing, not a number, negative, NaN or infinite refuses the run with a
 sentence naming the model, and so does a time-of-day price (an override with
@@ -183,7 +190,8 @@ class Refusal(_AsDict):
 
 @dataclasses.dataclass(frozen=True)
 class CallEstimate(_AsDict):
-    """One planned paid call, in dollars."""
+    """One planned paid call, in dollars. `searches` is the most web
+    searches it may make and `search_fee` their price, inside both costs."""
 
     kind: str
     model: str
@@ -192,6 +200,22 @@ class CallEstimate(_AsDict):
     output_tokens_at_cap: int
     cost: decimal.Decimal
     cost_at_cap: decimal.Decimal
+    searches: int = 0
+    search_fee: decimal.Decimal = decimal.Decimal(0)
+
+
+@dataclasses.dataclass(frozen=True)
+class SearchAllowance(object):
+    """What one answer call may search, for the estimate: the most
+    searches (U), results per search (R), characters per result (C), the
+    prompt tokens the tool adds at each step (T) and the price per search in
+    US dollars."""
+
+    max_uses: int
+    max_results: int
+    max_characters: int
+    step_overhead_tokens: int
+    price_usd: Any
 
 
 @dataclasses.dataclass(frozen=True)
@@ -207,6 +231,9 @@ class Estimate(_AsDict):
     calls: Tuple[CallEstimate, ...]
     refusal: Optional[Refusal]
     message: str
+    # The web searches counted, and their price, inside both totals.
+    searches: int = 0
+    search_fee: decimal.Decimal = decimal.Decimal(0)
 
     def cost_for(self, kind, model):
         """The expected cost of one planned call of `kind` by `model`, the
@@ -453,6 +480,30 @@ def _overheads(prompt_overhead_bytes):
     return overheads
 
 
+def _search_terms(web_search, bytes_per_token):
+    """(U, T, the tokens one search brings back, the price per search), or
+    None for no search. Invalid values raise ValueError."""
+    if web_search is None:
+        return None
+    if not isinstance(web_search, SearchAllowance):
+        raise ValueError("web_search must be None or a SearchAllowance.")
+    uses = _whole(web_search.max_uses, "web_search.max_uses", 1)
+    results = _whole(web_search.max_results, "web_search.max_results", 1)
+    characters = _whole(web_search.max_characters, "web_search.max_characters", 1)
+    overhead = _whole(web_search.step_overhead_tokens, "web_search.step_overhead_tokens", 0)
+    price = web_search.price_usd
+    if isinstance(price, str) or _money(price) is None:
+        raise ValueError("web_search.price_usd must be a finite number of at least 0.")
+    returned = math.ceil(fractions.Fraction(results * characters) / bytes_per_token)
+    return uses, overhead, returned, _money(price)
+
+
+def _searched_prompt(prompt_tokens, terms):
+    """(U + 1) x (P + T) + returned x U(U + 1)/2."""
+    uses, overhead, returned, _ = terms
+    return (uses + 1) * (prompt_tokens + overhead) + returned * uses * (uses + 1) // 2
+
+
 def _plan(council_models, chairman_model, checker_model, checker_max_passes,
           package_bytes, overheads, bytes_per_token, forwarded):
     """[(kind, model, prompt tokens)] in call order."""
@@ -475,14 +526,17 @@ def _plan(council_models, chairman_model, checker_model, checker_max_passes,
 
 def estimate_run(*, package_bytes, council_models, chairman_model, checker_model,
                  checker_max_passes, models, max_output_tokens, answer_tokens,
-                 reasoning_multiplier, bytes_per_token, prompt_overhead_bytes=None):
+                 reasoning_multiplier, bytes_per_token, prompt_overhead_bytes=None,
+                 web_search=None):
     """Estimate one run at the configured pass limit.
 
     `package_bytes` is the UTF-8 size of the package's rendering; `models` is
     the parsed public model list (the list the model-id check hands back);
     `prompt_overhead_bytes` optionally maps a call kind (CALL_KINDS) to the
-    bytes its prompt adds to the rendering, none when not given. Makes no call.
-    Invalid arguments raise ValueError; an unusable price is a refusal value.
+    bytes its prompt adds to the rendering, none when not given;
+    `web_search` is a SearchAllowance for the answer calls, or None for no
+    search. Makes no call. Invalid arguments raise ValueError; an unusable
+    price is a refusal value.
     """
     package_bytes = _whole(package_bytes, "package_bytes", 0)
     passes = _whole(checker_max_passes, "checker_max_passes", 1)
@@ -498,11 +552,15 @@ def estimate_run(*, package_bytes, council_models, chairman_model, checker_model
     if isinstance(models, (str, bytes)) or not isinstance(models, Sequence):
         raise ValueError("models must be the parsed model list.")
     overheads = _overheads(prompt_overhead_bytes)
+    terms = _search_terms(web_search, per_token)
 
     forwarded = min(answer, cap)
     expected_output = min(math.ceil(answer * multiplier), cap)
     plan = _plan(council_models, chairman_model, checker_model, passes, package_bytes,
                  overheads, per_token, forwarded)
+    if terms is not None:
+        plan = [(kind, model, _searched_prompt(tokens, terms) if kind == CALL_ANSWER else tokens)
+                for kind, model, tokens in plan]
     settings = _model_settings(council_models, chairman_model, checker_model)
 
     def refused(refusal):
@@ -518,29 +576,38 @@ def estimate_run(*, package_bytes, council_models, chairman_model, checker_model
             prices[model] = found
 
     calls = []
-    total = total_at_cap = decimal.Decimal(0)
+    total = total_at_cap = fees = decimal.Decimal(0)
+    searches = 0
     for kind, model, prompt_tokens in plan:
         prompt_price, completion_price = _price_for(prices[model], prompt_tokens)
+        uses = terms[0] if terms is not None and kind == CALL_ANSWER else 0
         try:
             with decimal.localcontext(_money_context()):
-                input_cost = prompt_tokens * prompt_price
+                fee = uses * terms[3] if uses else decimal.Decimal(0)
+                input_cost = prompt_tokens * prompt_price + fee
                 cost = input_cost + expected_output * completion_price
                 cost_at_cap = input_cost + cap * completion_price
                 total += cost
                 total_at_cap += cost_at_cap
+                fees += fee
         except decimal.DecimalException:
             return refused(_price_refusal(
                 model, settings[model],
                 "has a listed price too large or too finely divided to be added up exactly"))
+        searches += uses
         calls.append(CallEstimate(kind, model, prompt_tokens, expected_output, cap,
-                                  cost, cost_at_cap))
+                                  cost, cost_at_cap, uses, fee))
 
     message = ("This run is estimated at %s for %d paid calls, and at %s if every call used "
                "its full output cap of %d tokens. The estimate is a guess from the context's "
                "size and the estimate settings, so the actual cost can be higher or lower."
                % (_usd(total), len(calls), _usd(total_at_cap), cap))
+    if terms is not None:
+        message += (" It counts up to %d web searches, at %s each, %s in all."
+                    % (searches, _usd(terms[3]), _usd(fees)))
     return Estimate(ok=True, total=total, total_at_cap=total_at_cap, paid_calls=len(calls),
-                    calls=tuple(calls), refusal=None, message=message)
+                    calls=tuple(calls), refusal=None, message=message, searches=searches,
+                    search_fee=fees)
 
 
 # -- The ledger ------------------------------------------------------------

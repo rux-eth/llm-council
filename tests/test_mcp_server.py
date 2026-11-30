@@ -367,7 +367,10 @@ class TestManifest(unittest.TestCase):
             "min_answers", "request_timeout_seconds", "max_output_tokens",
             "ledger_path", "estimate_answer_tokens", "estimate_reasoning_multiplier",
             "estimate_bytes_per_token", "details_max_chars", "run_deadline_seconds",
-            "ticket_lifetime_seconds", "run_lifetime_seconds",
+            "ticket_lifetime_seconds", "run_lifetime_seconds", "web_search",
+            "web_search_engine", "web_search_max_uses", "web_search_max_results",
+            "web_search_max_characters", "web_search_price_usd",
+            "web_search_step_overhead_tokens", "web_search_max_sources",
         })
         key = options["openrouter_api_key"]
         self.assertEqual(key["type"], "string")

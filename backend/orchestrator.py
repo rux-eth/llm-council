@@ -210,6 +210,52 @@ PROMPT_OVERHEAD_BYTES = {
                                          checker.CHECKER_PACKAGE_INTRO,
                                          checker.SECOND_LOOK_ANSWERS_HEADING),
 }
+# What the answer prompt adds with web search on: the paragraph and the blank
+# line after it (council.build_stage1_prompt).
+SEARCH_PROMPT_OVERHEAD_BYTES = _plain_bytes(council.WEB_SEARCH_INSTRUCTION, "\n\n")
+
+
+def prompt_overhead_bytes(web_search):
+    """The prompt overheads of the prompts sent: PROMPT_OVERHEAD_BYTES, with
+    the search paragraph added to the answer's when `web_search` is true."""
+    overheads = dict(PROMPT_OVERHEAD_BYTES)
+    if web_search:
+        overheads[costs.CALL_ANSWER] += SEARCH_PROMPT_OVERHEAD_BYTES
+    return overheads
+
+
+def web_search_of(cfg):
+    """The search tool's settings for the stage 1 calls, or None when search is off."""
+    if not cfg.web_search:
+        return None
+    return openrouter.WebSearch(
+        engine=cfg.web_search_engine, max_uses=cfg.web_search_max_uses,
+        max_results=cfg.web_search_max_results, max_characters=cfg.web_search_max_characters,
+        max_sources=cfg.web_search_max_sources)
+
+
+def search_allowance_of(cfg):
+    """What the estimate counts for search, or None when search is off."""
+    if not cfg.web_search:
+        return None
+    return costs.SearchAllowance(
+        max_uses=cfg.web_search_max_uses, max_results=cfg.web_search_max_results,
+        max_characters=cfg.web_search_max_characters,
+        step_overhead_tokens=cfg.web_search_step_overhead_tokens,
+        price_usd=cfg.web_search_price_usd)
+
+
+def _search_count(council_record):
+    """The stage 1 calls' searches summed, or None when any count is unknown."""
+    total = 0
+    for record in council_record.get("calls") or ():
+        if record.get("stage") != council.STAGE_ANSWERS:
+            continue
+        count = record.get("web_searches")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            return None
+        total += count
+    return total
 
 
 class GateReturnError(Exception):
@@ -554,6 +600,7 @@ class Orchestrator(object):
                 rng=self.rng,
                 clock=self.clock,
                 reasoning_effort=cfg.reasoning_effort,
+                web_search=web_search_of(cfg),
                 unresolved_gaps=run.checker_state["unresolved"],
                 on_stage1_answers=lambda answers: self._on_stage1_answers(
                     cfg, call, live, run_id, answers),
@@ -700,7 +747,8 @@ class Orchestrator(object):
             answer_tokens=cfg.estimate_answer_tokens,
             reasoning_multiplier=cfg.estimate_reasoning_multiplier,
             bytes_per_token=cfg.estimate_bytes_per_token,
-            prompt_overhead_bytes=dict(PROMPT_OVERHEAD_BYTES),
+            prompt_overhead_bytes=prompt_overhead_bytes(cfg.web_search),
+            web_search=search_allowance_of(cfg),
         )
 
     def _limits(self, cfg, estimate):
@@ -794,6 +842,8 @@ class Orchestrator(object):
                         for item in record["dropped"]],
             "cost": total.message,
         }
+        if cfg.web_search:
+            parts["web_searches"] = _search_count(record)
         if call.saved_path is not None:
             parts["saved_path"] = call.saved_path
         if record["status"] == council.STATUS_COMPLETE:

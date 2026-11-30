@@ -67,6 +67,14 @@ EXPECTED_DEFAULTS = {
     "run_deadline_seconds": 1200.0,
     "ticket_lifetime_seconds": 600,
     "run_lifetime_seconds": 3600,
+    "web_search": True,  # balanced searches
+    "web_search_engine": "exa",
+    "web_search_max_uses": 3,
+    "web_search_max_results": 5,
+    "web_search_max_characters": 2000,
+    "web_search_price_usd": 0.007,
+    "web_search_step_overhead_tokens": 1300,
+    "web_search_max_sources": 15,
 }
 ALL_KEYS = set(EXPECTED_DEFAULTS) | {"openrouter_api_key"}
 
@@ -98,6 +106,14 @@ OVERRIDES = {
     "run_deadline_seconds": ("0.5", 0.5),
     "ticket_lifetime_seconds": ("120", 120),
     "run_lifetime_seconds": ("7200", 7200),
+    "web_search": ("off", False),
+    "web_search_engine": ("perplexity", "perplexity"),
+    "web_search_max_uses": ("2", 2),
+    "web_search_max_results": ("8", 8),
+    "web_search_max_characters": ("500", 500),
+    "web_search_price_usd": ("0.005", 0.005),
+    "web_search_step_overhead_tokens": ("900", 900),
+    "web_search_max_sources": ("30", 30),
 }
 
 # Manifest form of each kind, written by hand from the plugins reference.
@@ -294,6 +310,10 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
             details_max_chars="40000", run_deadline_seconds="1200",
             ticket_lifetime_seconds="600", run_lifetime_seconds="3600",
+            web_search="${user_config.web_search}", web_search_engine="exa",
+            web_search_max_uses="3", web_search_max_results="5",
+            web_search_max_characters="2000", web_search_price_usd="0.007",
+            web_search_step_overhead_tokens="1300", web_search_max_sources="15",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
             with self.subTest(key=key):
@@ -667,7 +687,8 @@ class TestNoHardcodedSettings(unittest.TestCase):
     def test_the_scan_draws_on_the_whole_table(self):
         model_ids, dollars = self.defaults()
         self.assertEqual(len(model_ids), 14)  # the 14 ids of the four presets
-        self.assertEqual(dollars, {1.0, 2.0, 10.0, 20.0})
+        # The per-run limits, the monthly limit and the price of one search.
+        self.assertEqual(dollars, {1.0, 2.0, 10.0, 20.0, 0.007})
         self.assertEqual(vendor_prefixes(["~openai/gpt-x", "x-ai/grok-y"]),
                          {"openai/", "~openai/", "x-ai/", "~x-ai/"})
 
@@ -737,6 +758,54 @@ class TestNoHardcodedSettings(unittest.TestCase):
                     lines = [line.strip() for line in handle.read().split("\n")]
                 self.assertEqual(lines.count(text), 1)
                 self.assertIn(str(value), text)
+
+
+# The web search settings' values that only config.py may hold, by hand: the
+# engine names, the two words of the web_search setting, and the defaults and
+# bounds that are not small counts (3, 5, 10 and 1 are counts everywhere; the
+# price, 0.007, is caught by the dollar scan above).
+SEARCH_TEXT_LITERALS = {"exa", "parallel", "perplexity", "on", "off"}
+SEARCH_NUMBER_LITERALS = {1300, 2000, 15, 100000}
+
+
+def scan_for_search_literals(source):
+    """(line, literal) for each literal equal to one of the values above."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Constant):
+            continue
+        value = node.value
+        if isinstance(value, str) and value in SEARCH_TEXT_LITERALS:
+            found.append((node.lineno, value))
+        elif isinstance(value, int) and not isinstance(value, bool) and \
+                value in SEARCH_NUMBER_LITERALS:
+            found.append((node.lineno, value))
+    return found
+
+
+class TestNoHardcodedSearchSettings(unittest.TestCase):
+    def test_the_values_are_the_settings(self):
+        self.assertEqual(set(config.WEB_SEARCH_ENGINES), {"exa", "parallel", "perplexity"})
+        self.assertEqual((config.WEB_SEARCH_ON, config.WEB_SEARCH_OFF), ("on", "off"))
+        settings = config.SETTINGS_BY_KEY
+        self.assertEqual(settings["web_search_step_overhead_tokens"].default, 1300)
+        self.assertEqual(settings["web_search_max_characters"].default, 2000)
+        self.assertEqual(settings["web_search_max_characters"].maximum, 100000)
+        self.assertEqual(settings["web_search_max_sources"].default, 15)
+
+    def test_the_scan_catches_planted_literals(self):
+        planted = ('A = "exa"\nB = "perplexity"\nC = 1300\nD = 2000\nE = 15\nF = "on"\n'
+                   'G = 3\nH = "exact"\nI = 1300.5\n')
+        self.assertEqual(sorted(line for line, _ in scan_for_search_literals(planted)),
+                         [1, 2, 3, 4, 5, 6])
+
+    def test_backend_outside_config_has_no_search_literals(self):
+        names = sorted(n for n in os.listdir(BACKEND_DIR)
+                       if n.endswith(".py") and n != "config.py")
+        for name in names:
+            with self.subTest(path="backend/" + name):
+                with open(os.path.join(BACKEND_DIR, name), encoding="utf-8") as handle:
+                    self.assertEqual(scan_for_search_literals(handle.read()), [])
 
 
 class TestModuleShape(unittest.TestCase):

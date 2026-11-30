@@ -150,6 +150,9 @@ LINE_ANSWER = "The council's answer is quoted below."
 LINE_DROPPED = "Models dropped from this run: {models}; each reason is quoted below."
 LINE_STOP = "The reason the run stopped is quoted below."
 LINE_COST_SO_FAR = "Cost so far: {cost}"
+LINE_WEB_SEARCHES = "The council made {count} web searches."
+LINE_WEB_SEARCHES_UNKNOWN = ("The council could search the web; how many searches it made is "
+                             "not known.")
 LINE_COST = "Cost: {cost}"
 LINE_SAVED = "Saved run: {path}"
 UNKNOWN_VALUE = "unknown"
@@ -440,6 +443,10 @@ def compose_outcome(outcome):
         head.append(LINE_ESTIMATE.format(message=estimate.get("message")))
         head.append(LINE_ESTIMATE_FIGURES.format(total=estimate.get("total"),
                                                  at_cap=estimate.get("total_at_cap")))
+    if "web_searches" in parts:
+        count = parts["web_searches"]
+        known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        head.append(LINE_WEB_SEARCHES.format(count=count) if known else LINE_WEB_SEARCHES_UNKNOWN)
     if "cost" in parts:
         line = LINE_COST if "pass_number" not in parts else LINE_COST_SO_FAR
         head.append(line.format(cost=parts["cost"]))

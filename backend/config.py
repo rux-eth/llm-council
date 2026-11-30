@@ -24,11 +24,19 @@ Loading succeeds without the API key, because the free details tool needs
 none. The Config object and every error message keep the key's value out of
 their text.
 
-The setting `preset` names one row of the PRESETS table. Each of the five
+The setting `preset` names one row of the PRESETS table. Each of the six
 settings a preset governs (the council's models, the chairman, the checker,
-the reasoning effort and the per-run limit) takes the user's value when one
-is set, and the preset's value otherwise. This is resolved once, in
-load_config; Config.from_preset names the keys the preset supplied.
+the reasoning effort, the per-run limit and whether the members may search
+the web) takes the user's value when one is set, and the preset's value
+otherwise. This is resolved once, in load_config; Config.from_preset names
+the keys the preset supplied. The setting `web_search` is written as "on" or
+"off" and resolves to True or False.
+
+The other web search settings (the engine, the most searches per member
+call, results per search and characters per result, the price per search
+and the tool's prompt overhead per step, both used by the estimate, and the
+most sources kept per answer) have defaults here and apply only when search
+is on.
 
 check_model_ids compares every configured model id with the public model
 list that the caller already fetched through backend/openrouter.py, and hands
@@ -81,7 +89,8 @@ class Setting:
 @dataclasses.dataclass(frozen=True)
 class Preset:
     """One named lineup: the value of each setting a preset governs.
-    `reasoning_effort` None means no effort is sent."""
+    `reasoning_effort` None means no effort is sent. `web_search` is whether
+    the council members may search the web in their first answers."""
 
     name: str
     council_models: Tuple[str, ...]
@@ -89,6 +98,7 @@ class Preset:
     checker_model: str
     reasoning_effort: Optional[str]
     per_run_limit_usd: float
+    web_search: bool
 
 
 # The shipped lineups. Member order is the call order. Ids that start with
@@ -98,25 +108,33 @@ PRESETS = (
     Preset("budget",
            ("~openai/gpt-luna-latest", "~anthropic/claude-haiku-latest",
             "google/gemini-3.5-flash-lite", "x-ai/grok-4.3"),
-           "~anthropic/claude-sonnet-latest", "~google/gemini-pro-latest", "low", 1.00),
+           "~anthropic/claude-sonnet-latest", "~google/gemini-pro-latest", "low", 1.00, False),
     Preset("balanced",
            ("~openai/gpt-sol-latest", "~google/gemini-flash-latest",
             "~anthropic/claude-sonnet-latest", "meta/muse-wonder"),
-           "~anthropic/claude-opus-latest", "~google/gemini-pro-latest", "medium", 2.00),
+           "~anthropic/claude-opus-latest", "~google/gemini-pro-latest", "medium", 2.00, True),
     Preset("max",
            ("~openai/gpt-astra-latest", "google/gemini-4-neon",
             "~anthropic/claude-opus-latest", "meta/muse-wonder"),
-           "~anthropic/claude-fable-latest", "~anthropic/claude-fable-latest", "high", 10.00),
+           "~anthropic/claude-fable-latest", "~anthropic/claude-fable-latest", "high", 10.00,
+           True),
     Preset("karpathy",
            ("~openai/gpt-astra-latest", "~google/gemini-pro-latest",
             "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"),
-           "~google/gemini-pro-latest", "~google/gemini-pro-latest", None, 2.00),
+           "~google/gemini-pro-latest", "~google/gemini-pro-latest", None, 2.00, False),
 )
 
 PRESETS_BY_NAME = {preset.name: preset for preset in PRESETS}
 
 # The settings a preset governs: every field of Preset but its name.
 GOVERNED_KEYS = tuple(field.name for field in dataclasses.fields(Preset) if field.name != "name")
+
+# How the web_search setting is written, and the engines OpenRouter's web
+# search tool can be pinned to whose price per search is known before a call
+# (a model vendor's own search is priced only afterwards).
+WEB_SEARCH_ON = "on"
+WEB_SEARCH_OFF = "off"
+WEB_SEARCH_ENGINES = ("exa", "parallel", "perplexity")
 
 SETTINGS = (
     Setting("openrouter_api_key", KIND_SECRET, sensitive=True, required=True),
@@ -164,6 +182,22 @@ SETTINGS = (
     Setting("ticket_lifetime_seconds", KIND_INTEGER, default=600, minimum=30, maximum=3600),
     # How long one approved run, and a typed command's approval, stay usable.
     Setting("run_lifetime_seconds", KIND_INTEGER, default=3600, minimum=60, maximum=86400),
+    # Web search by the council members in their first answers. No default:
+    # unset means the preset's; otherwise "on" or "off".
+    Setting("web_search", KIND_STRING),
+    Setting("web_search_engine", KIND_STRING, default="exa"),
+    # Most searches one member call may make; results per search, at most 10
+    # so the engine's flat price per search holds; characters per result.
+    Setting("web_search_max_uses", KIND_INTEGER, default=3, minimum=1, maximum=10),
+    Setting("web_search_max_results", KIND_INTEGER, default=5, minimum=1, maximum=10),
+    Setting("web_search_max_characters", KIND_INTEGER, default=2000, minimum=1, maximum=100000),
+    # The estimate's figures for search: the engine's price per search (Exa's
+    # listed price) and the prompt tokens the tool adds at each step (judged
+    # from real searched calls). Changing the engine means setting its price.
+    Setting("web_search_price_usd", KIND_NUMBER, default=0.007, minimum=0),
+    Setting("web_search_step_overhead_tokens", KIND_INTEGER, default=1300, minimum=0),
+    # Most sources kept per answer in the saved run: 3 searches of 5 results.
+    Setting("web_search_max_sources", KIND_INTEGER, default=15, minimum=1, maximum=100),
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}
@@ -380,9 +414,32 @@ def _check_effort_text(value):
             "one word with no spaces")
 
 
-def _preset_names():
-    names = [preset.name for preset in PRESETS]
+def _one_of(names):
+    names = list(names)
     return ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def _preset_names():
+    return _one_of(preset.name for preset in PRESETS)
+
+
+def _decode_web_search(value):
+    """"on" or "off" as True or False; anything else is refused in the same
+    form as an unknown preset name, without the value."""
+    if value == WEB_SEARCH_ON:
+        return True
+    if value == WEB_SEARCH_OFF:
+        return False
+    raise InvalidValue(
+        "is not on or off; set it to on or off, written in lower case exactly as shown, or "
+        "leave it empty for the preset's choice")
+
+
+def _check_engine(value):
+    if value not in WEB_SEARCH_ENGINES:
+        raise InvalidValue(
+            "is not the name of a search engine; set it to one of %s, written in lower case "
+            "exactly as shown" % _one_of(WEB_SEARCH_ENGINES))
 
 
 def _resolve_preset(values, problems):
@@ -422,6 +479,10 @@ def load_config(environ):
                     _check_bounds(setting, value)
                 if setting.key == "reasoning_effort":
                     _check_effort_text(value)
+                elif setting.key == "web_search":
+                    value = _decode_web_search(value)
+                elif setting.key == "web_search_engine":
+                    _check_engine(value)
         except InvalidValue as exc:
             problems.append((setting.key, _sentence(setting.key, exc)))
             continue

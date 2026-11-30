@@ -25,7 +25,7 @@ It is a fork of Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-
 
    Claude may first ask you what it could not find in your files. "I don't know" is a fine answer.
 
-Test runs on the lineups before version 0.2.0 cost about $0.25 to $0.80 each; the current default lineup is estimated at $0.87 for a short question and has not been measured yet. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
+Test runs on the lineups before version 0.2.0 cost about $0.25 to $0.80 each; the current default lineup is estimated at $1.17 for a short question and has not been measured yet. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
 
 ## What you get
 
@@ -48,7 +48,7 @@ The last line compares the answer with the position you stated, which no model e
 
 1. **Context.** Claude builds a neutral context package: one open question, the facts, and the sources, each labelled as your own material, an outside source, model-written or unknown. Text from a file is quoted word for word; a slanted phrase is cut out, not reworded. Your own position is kept apart and never sent to a model.
 2. **Context check.** A checker model lists every gap in the context, the most pressing first. Claude fills what it can from the conversation, your project's files and its memory, then asks you only the rest, and asks whether an old file is still valid when the answer depends on it. The council runs once no gap is left, or after `checker_max_passes` rounds.
-3. **Council.** Each model answers on its own, then reviews and ranks the others' answers without knowing who wrote them. A chairman model writes the final answer and states the strongest dissent.
+3. **Council.** Each model answers on its own, under the default preset with a few web searches of its own, then reviews and ranks the others' answers without knowing who wrote them. A chairman model writes the final answer and states the strongest dissent.
 4. **Confidence.** The label, High, Medium, Low or Inconclusive, is computed in code from how many answers agree, the rankings, any standing objection, open gaps and what the answer rests on. The chairman may lower it by one step, never raise it.
 5. **Guard rails.** A run you type goes ahead. A run Claude starts on its own shows you a Yes or No prompt first, every time, enforced by a hook and a one-time ticket the tool server checks. Spending limits are checked before any paid call, and the key reaches only the plugin's own processes.
 
@@ -124,15 +124,18 @@ A run goes like this. Claude builds the context package from the conversation an
 - Each run answers one question in one go. A follow-up question is a new paid run.
 - A council answer cut off at the output cap (`max_output_tokens`) is dropped with its reason, like a model that gave no answer, and the call is still billed. A model that thinks at length needs room: the default cap is 16,000 tokens and each call may take up to `request_timeout_seconds`, default 300 seconds.
 - If OpenRouter refuses a call because the account's credit cannot cover it, the key's credit limit is used up or a budget set on OpenRouter is used up, the run stops at once: no further call is sent, calls already in flight finish, and the run cannot be checked or run again. Start a new run once the credit or the limit allows.
+- With web search on, text from a web page can steer a member's answer; the other members' reviews are the check on it. OpenRouter marks its web search tool as beta. If OpenRouter refuses a member's call because of the tool, that one call is sent once more without search, and the saved run says that search was dropped and why. Only the first answers search: the checker, the reviews and the chairman do not.
 - Pressing Esc while the council is running stops Claude from waiting for the result, but it does not necessarily stop the run. The plugin stops a run only before its next paid call: a call already in flight finishes, and if it is the last one, the whole run finishes, is charged and, with saving on, is saved. The answer then does not come back to the session by itself. Claude has been seen, on a small model, to say afterwards that the run did not happen and to give a wrong cost. To see what really happened, ask for the run's details, which `council_details` reads from the saved run for free, or look at the spend ledger. This has been seen once, in an interactive session on 2026-11-28 with a test stand-in for OpenRouter.
 
 ## What a run costs
 
 At the default settings a run makes 11 to 14 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one to four checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 6, a run makes up to 16.
 
-At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.87, and at $2.77 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `balanced`, and use the prices OpenRouter listed for its six models on 2026-11-30; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $1.17, and at $3.06 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `balanced`, and use the prices OpenRouter listed for its six models on 2026-11-30; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
 
-Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 138,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
+Web search adds to the cost of the first answers. With search on, each council member may make up to `web_search_max_uses`, default 3, searches in its answer, and the search engine charges `web_search_price_usd`, default $0.007, for each one, so the search fee is at most $0.084 a run with four members. The text the searches bring back is billed as prompt tokens on top, and the prompt is billed again at each search step. The estimate counts every web search the settings allow, each at its full size, so an answer that searches less costs less than its estimate. A run's result says how many searches the council made. Changing `web_search_engine` means setting `web_search_price_usd` to that engine's price too: the estimate knows only the price setting.
+
+Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 56,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
 
 Claude usage is extra. Building the context package and relaying the answer use your Claude Code session's own model, on top of what OpenRouter charges. In test sessions, a typed run on a large default model used about $0.70 of Claude usage, and a run in plan mode about $0.53.
 
@@ -177,6 +180,7 @@ Calls made from Code Mode have not been tested; if Claude Code reports them diff
 
 - The question and the context package go to OpenRouter, and from there to the vendors of the configured models. Across the four presets these are OpenAI, Google, Anthropic, Meta and xAI; the Presets table names each preset's models. The package can hold excerpts of your files.
 - The record of your stance is saved with the run and never sent to a model.
+- With web search on, each council member writes its own search queries from the question and the context package, so parts of the package can be in a query. Each query goes through OpenRouter to the search company, Exa unless the `web_search_engine` setting names Parallel or Perplexity, which keeps its own retention policy. The checker, the reviews and the chairman do not search.
 - The plugin contacts `openrouter.ai` only. Its client refuses any other host and ignores proxy and certificate settings in the environment. The manifest lists `openrouter.ai` under `network.hosts`; Claude Code shows that list, and the list does not allow or block a host by itself.
 - The plugin sends no telemetry.
 - Before a run the plugin reads OpenRouter's public model list, a free request that carries no key, to check the configured model ids and their prices.
@@ -184,7 +188,7 @@ Calls made from Code Mode have not been tested; if Claude Code reports them diff
 
 ## Saved runs and the spend ledger
 
-When saving is on, each run is one JSON file, readable only by you, in the runs folder, which is `~/.llm-council/runs` unless the `runs_dir` setting names another. A saved run holds the question, whatever context was attached, including excerpts of files and their absolute paths, and the record of your stance, with the council's answers, reviews and label. For every model call it also holds the token use, the cost, how the call ended, its start and finish times (`started_at`, `finished_at`) and the byte count of the prompt sent (`prompt_bytes`). Runs accumulate, since nothing deletes them, so remove old files from that folder by hand when you no longer need them.
+When saving is on, each run is one JSON file, readable only by you, in the runs folder, which is `~/.llm-council/runs` unless the `runs_dir` setting names another. A saved run holds the question, whatever context was attached, including excerpts of files and their absolute paths, and the record of your stance, with the council's answers, reviews and label. For every model call it also holds the token use, the cost, how the call ended, its start and finish times (`started_at`, `finished_at`) and the byte count of the prompt sent (`prompt_bytes`). For an answer made with web search it holds the number of searches and, for each source, its address, its title and whether the answer cited it, but not the page text; `council_details` shows them under the answer. Runs accumulate, since nothing deletes them, so remove old files from that folder by hand when you no longer need them.
 
 The spend ledger is `~/.llm-council/ledger.jsonl` unless the `ledger_path` setting names another file. It has one line for every paid call, with its time (`at`), its cost (`cost`), whether that cost is an estimate because none was reported (`estimated`), whether the call used your own provider key (`byok`), and the call's kind and model (`kind`, `model`). A call that OpenRouter refused before it reached a model, for lack of credit, a spent limit or a full in-flight budget, is recorded at $0 and not as an estimate. With `save_runs` off no run file is written, but the spend ledger still records every paid call.
 
@@ -196,14 +200,14 @@ The `runs_dir` and `ledger_path` settings take an absolute path or one that star
 
 ## Presets
 
-The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `balanced`, which sends a medium reasoning effort; `karpathy` keeps the lineup of the original council and sends none, which in test runs let a model think until it ran out of time or of output tokens. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-30, first as expected and then with every call at its full output cap.
+The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call, the per-run limit and whether the members may search the web in their first answers, each for the setting you leave empty; a value you set yourself always wins. The default is `balanced`, which sends a medium reasoning effort; `karpathy` keeps the lineup of the original council and sends none, which in test runs let a model think until it ran out of time or of output tokens. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-30, first as expected and then with every call at its full output cap.
 
-| Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Per-run limit | Estimate | At the cap |
-|---|---|---|---|---|---|---|---|
-| `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | $1.00 | $0.38 | $1.21 |
-| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-flash-latest`, `~anthropic/claude-sonnet-latest`, `meta/muse-wonder` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.87 | $2.77 |
-| `max` | `~openai/gpt-astra-latest`, `google/gemini-4-neon`, `~anthropic/claude-opus-latest`, `meta/muse-wonder` | `~anthropic/claude-fable-latest` | `~anthropic/claude-fable-latest` | `high` | $10.00 | $2.23 | $7.18 |
-| `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | $2.00 | $0.99 | $3.20 |
+| Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Web search | Per-run limit | Estimate | At the cap |
+|---|---|---|---|---|---|---|---|---|
+| `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | off | $1.00 | $0.38 | $1.21 |
+| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-flash-latest`, `~anthropic/claude-sonnet-latest`, `meta/muse-wonder` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | on | $2.00 | $1.17 | $3.06 |
+| `max` | `~openai/gpt-astra-latest`, `google/gemini-4-neon`, `~anthropic/claude-opus-latest`, `meta/muse-wonder` | `~anthropic/claude-fable-latest` | `~anthropic/claude-fable-latest` | `high` | on | $10.00 | $2.74 | $7.68 |
+| `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | off | $2.00 | $0.99 | $3.20 |
 
 - The `balanced` and `max` lineups were chosen from public leaderboards read on 2026-11-30 (the Artificial Analysis Intelligence Index, the Arena text leaderboard and the Epoch Capabilities Index) and from OpenRouter's prices, not from measured runs of this plugin. `max` takes the strongest model as chairman and checker and the next strongest of four vendors as members, whatever the price; `balanced` takes strong models at a lower price. The `budget` lineup is a best guess.
 - Alias ids, the ones that start with `~`, follow new releases, so the model behind an alias and its price can change without notice.
@@ -212,18 +216,19 @@ The `preset` setting names one of four lineups. A preset supplies the council mo
 - The `karpathy` preset sends no reasoning effort. Under `budget`, `balanced` or `max` no value means "send none"; to run without one, choose `karpathy` and set the models yourself.
 - An unset `checker_model` is the preset's checker, so the context package goes to that model's vendor even when you changed the other models.
 - The estimate does not change with the reasoning effort, and a higher effort can cost more than the estimate.
+- Web search is on in `balanced` and `max` and off in `budget` and `karpathy`; the `web_search` setting, `on` or `off`, overrides the preset. The estimates of a preset with search count every search it allows (see "What a run costs").
 - Before a run with a reasoning effort, the plugin checks that every configured model lists that effort in OpenRouter's public model list, and refuses the run with no paid call if one does not.
 
 ## Settings
 
 Change a setting in a Claude Code session with `/plugin configure llm-council`. Whether a changed setting reaches a session that is already running has not been checked, so start a new session after a change.
 
-Every default is a judgment, not a measurement. The five settings marked "the preset's" take the value of the preset named by `preset` when they are empty (see Presets). The four confidence thresholds and the estimate's three assumptions (`estimate_answer_tokens`, `estimate_reasoning_multiplier` and `estimate_bytes_per_token`) are best guesses that no source has tested.
+Every default is a judgment, not a measurement. The six settings marked "the preset's" take the value of the preset named by `preset` when they are empty (see Presets). The four confidence thresholds and the estimate's four assumptions (`estimate_answer_tokens`, `estimate_reasoning_multiplier`, `estimate_bytes_per_token` and `web_search_step_overhead_tokens`) are best guesses that no source has tested; the last was judged from a few real searched calls.
 
 | Setting | Default | Allowed | What it sets |
 |---|---|---|---|
 | `openrouter_api_key` | none (required) | 41 characters or more | Your OpenRouter API key. |
-| `preset` | `balanced` | `budget`, `balanced`, `max` or `karpathy`, in lower case | The lineup that fills the five settings marked "the preset's". |
+| `preset` | `balanced` | `budget`, `balanced`, `max` or `karpathy`, in lower case | The lineup that fills the six settings marked "the preset's". |
 | `council_models` | the preset's | ids from OpenRouter's public model list, with no commas | The models that answer and rank each other. |
 | `chairman_model` | the preset's | an id from the list, or empty for the preset's | The model that writes the final answer. |
 | `checker_model` | the preset's | an id from the list, or empty for the preset's | The model that checks the context. |
@@ -249,6 +254,14 @@ Every default is a judgment, not a measurement. The five settings marked "the pr
 | `run_deadline_seconds` | `1200` | above 0 | How long a run may go on before it starts no new calls. |
 | `ticket_lifetime_seconds` | `600` | 30 to 3600 | How long the approval of one tool call stays usable, in seconds. |
 | `run_lifetime_seconds` | `3600` | 60 to 86400 | How long an approved run or typed command stays usable, in seconds. |
+| `web_search` | the preset's | `on` or `off`, in lower case, or empty for the preset's | Whether the council members may search the web in their first answers. |
+| `web_search_engine` | `exa` | `exa`, `parallel` or `perplexity`, in lower case | The search engine OpenRouter uses; set its price too when you change it. |
+| `web_search_max_uses` | `3` | 1 to 10 | The most searches one member may make in one answer. |
+| `web_search_max_results` | `5` | 1 to 10 | The most results one search brings back. |
+| `web_search_max_characters` | `2000` | 1 to 100000 | The most characters of text per result. |
+| `web_search_price_usd` | `0.007` | 0 or more | The engine's price per search in US dollars, used by the estimate. |
+| `web_search_step_overhead_tokens` | `1300` | 0 or more | The prompt tokens the estimate adds per search step for the tool itself. |
+| `web_search_max_sources` | `15` | 1 to 100 | The most sources kept per answer in the saved run. |
 
 A value outside its limits is refused by name before any paid call.
 

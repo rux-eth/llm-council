@@ -975,6 +975,77 @@ def _render_gaps(run, item, section):
     return lines, numbers
 
 
+# The groups an answer's web sources are shown in, by their "cited" value.
+SOURCE_GROUPS = ((True, "sources cited in the answer"), (False, "sources found but not cited"),
+                 (None, "sources not marked as cited or not"))
+SOURCE_TITLE_SEPARATOR = " | "
+
+
+def _one_line(text):
+    """`text` with every character that is not printable, line breaks and
+    tabs included, replaced by a space, so that it is one line."""
+    return "".join(char if char.isprintable() else " " for char in text)
+
+
+def _source_line(source):
+    """One source as one line of text: the address, then the title; an
+    entry of another shape as its JSON text."""
+    if isinstance(source, dict) and isinstance(source.get("url"), str):
+        text = source["url"]
+        if isinstance(source.get("title"), str):
+            text += SOURCE_TITLE_SEPARATOR + source["title"]
+    else:
+        text = json.dumps(source, ensure_ascii=False)
+    return _one_line(text)
+
+
+def _cited(source):
+    """True or False as saved, or None for anything else."""
+    value = source.get("cited") if isinstance(source, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def _call_at(council, index):
+    """The call record an answer points to, or None."""
+    calls = council.get("calls")
+    if isinstance(index, bool) or not isinstance(index, int) or not isinstance(calls, list):
+        return None
+    for record in calls:
+        if isinstance(record, dict) and record.get("index") == index:
+            return record
+    return None
+
+
+def _search_lines(lines, number, record):
+    """An answer's web searches and sources, when its call was sent with search."""
+    if record is None or record.get("web_search") is not True:
+        return
+    prefix = "answer %d " % number
+    count = record.get("web_searches")
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        lines.append(prefix + "web searches: %d" % count)
+    else:
+        lines.append(prefix + "web searches: unknown")
+    if record.get("web_search_dropped") is True:
+        reason = record.get("web_search_dropped_reason")
+        lines.append(prefix + "web search dropped, for this reason:")
+        lines.extend(quote_untrusted(reason if isinstance(reason, str) else _json_text(reason)))
+    sources = record.get("web_sources")
+    if not isinstance(sources, list):
+        _put(lines, prefix + "sources", sources)
+        return
+    if not sources:
+        lines.append(prefix + "sources: none")
+        return
+    for cited, heading in SOURCE_GROUPS:
+        group = [source for source in sources if _cited(source) is cited]
+        if not group:
+            continue
+        lines.append(prefix + heading + ":")
+        for source in group:
+            lines.extend(quote_untrusted(_source_line(source)))
+
+
 def _render_answers(run, item, section):
     council = _council(run)
     if council is None:
@@ -999,6 +1070,7 @@ def _render_answers(run, item, section):
         _put(lines, "answer %d model" % number, answer.get("model"))
         _put(lines, "answer %d truncated" % number, answer.get("truncated"))
         _put(lines, "answer %d text" % number, answer.get("text"))
+        _search_lines(lines, number, _call_at(council, answer.get("call_index")))
     if item is None or (not shown and _matches(item, CHAIRMAN_ITEM)):
         shown = True
         if chairman is None:

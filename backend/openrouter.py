@@ -4,7 +4,20 @@ Plain functions: one chat completion; a batch of chat completions run in
 parallel over a thread pool, each call with its own model and messages
 (`chat_completions_batch`), plus a shared-messages convenience form
 (`chat_completions_parallel`); and a GET of the public model list.
-There are no retries: a failed call is one request.
+There is one retry only: a call sent with the web search tool that
+OpenRouter refuses with HTTP 400, 404 or 422 (and not for credit, a limit or
+a budget) is sent once more without the tool, and its result says search was
+dropped and why. Every other failed call is one request.
+
+Web search. With `web_search` (a WebSearch), the request carries OpenRouter's
+web search server tool, pinned to one engine and bounded by the most
+searches, results per search and characters per result. The reply's sources
+(`message.annotations` of type `url_citation`) are kept as address, title and
+whether the answer cited them, never the result text, each address and title
+cut to a fixed length and at most `max_sources` of them; the number of
+searches is `usage.server_tool_use_details.web_search_requests`, or None
+when it is not a whole number of 0 or more. A malformed annotation is
+dropped and never fails the call.
 
 Every failure comes back as a structured result (`Failure`) instead of an
 exception or `None`. `usage`, `cost` and `finish_reason` are kept whenever a
@@ -48,7 +61,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # -- Fixed endpoints -------------------------------------------------------
 # Constants on purpose, not settings: the key must not be redirectable by an
@@ -77,10 +90,45 @@ EXTRA_BODY_ALLOWED_FIELDS = frozenset({"response_format"})
 # this module only; `extra_body` may not set it.
 REASONING_FIELD = "reasoning"
 REASONING_EFFORT_FIELD = "effort"
+# Web search is sent as {"tools": [{"type": "openrouter:web_search",
+# "parameters": {...}}]}, set by this module only; `extra_body` may not set it.
+# OpenRouter's own names, from its documentation of the server tool.
+TOOLS_FIELD = "tools"
+WEB_SEARCH_TOOL_TYPE = "openrouter:web_search"
+TOOL_TYPE_FIELD = "type"
+TOOL_PARAMETERS_FIELD = "parameters"
+SEARCH_ENGINE_PARAMETER = "engine"
+SEARCH_MAX_USES_PARAMETER = "max_uses"
+SEARCH_MAX_RESULTS_PARAMETER = "max_results"
+SEARCH_MAX_CHARACTERS_PARAMETER = "max_characters"
 # Where a response reports the model that served it, and its reasoning tokens.
 SERVED_MODEL_FIELD = "model"
 COMPLETION_DETAILS_FIELD = "completion_tokens_details"
 REASONING_TOKENS_FIELD = "reasoning_tokens"
+# Where a searched reply reports its sources and its number of searches.
+ANNOTATIONS_FIELD = "annotations"
+ANNOTATION_TYPE_FIELD = "type"
+URL_CITATION = "url_citation"
+CITATION_URL_FIELD = "url"
+CITATION_TITLE_FIELD = "title"
+CITATION_UNCITED_FIELD = "uncited"
+SERVER_TOOL_USE_FIELD = "server_tool_use_details"
+WEB_SEARCH_REQUESTS_FIELD = "web_search_requests"
+# The keys of one kept source.
+SOURCE_URL = "url"
+SOURCE_TITLE = "title"
+SOURCE_CITED = "cited"
+# A kept address must start with one of these.
+WEB_ADDRESS_PREFIXES = ("http://", "https://")
+# The longest address and title kept for one source, in characters. Fixed
+# bounds on untrusted text, not settings; an address longer than any a
+# browser keeps in practice is of no use to the reader.
+SOURCE_URL_MAX_CHARS = 1000
+SOURCE_TITLE_MAX_CHARS = 300
+# The refusals of a call sent with the tool that are retried once without
+# it: a request OpenRouter or the model's provider could not take (bad
+# request, not found, not processable). The tool is in beta.
+SEARCH_RETRY_STATUSES = frozenset({400, 404, 422})
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_PREFIX = "Bearer "
 CONTENT_TYPE_HEADER = "Content-Type"
@@ -206,6 +254,15 @@ class ChatResult:
     failure: Optional[Failure]
     served_model: Optional[str] = None
     reasoning_tokens: Optional[int] = None
+    # Web search: whether the call was sent with the tool; the number of
+    # searches (None when unknown, never 0 by default); the sources kept, as
+    # {"url", "title", "cited"}; and whether the tool was dropped for a
+    # retry, with the refusal's sentence.
+    web_search: bool = False
+    web_searches: Optional[int] = None
+    web_sources: Tuple[Dict[str, Any], ...] = ()
+    web_search_dropped: bool = False
+    web_search_dropped_reason: Optional[str] = None
 
     @property
     def cost_known(self):
@@ -213,6 +270,19 @@ class ChatResult:
 
     def as_dict(self):
         return _rebuild(self, None, dataclass_as_dict=True)
+
+
+@dataclasses.dataclass(frozen=True)
+class WebSearch:
+    """The web search tool's settings for one call: the engine, the most
+    searches, results per search and characters per result (all sent), and
+    the most sources kept from the reply (not sent)."""
+
+    engine: str
+    max_uses: int
+    max_results: int
+    max_characters: int
+    max_sources: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -638,7 +708,61 @@ def _reasoning_tokens_from(usage):
     return value
 
 
-def _chat_from_response(model, response, secret):
+def _web_searches_from(usage):
+    """`usage.server_tool_use_details.web_search_requests` when it is a
+    whole number of 0 or more; else None (unknown, never 0)."""
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get(SERVER_TOOL_USE_FIELD)
+    if not isinstance(details, dict):
+        return None
+    value = details.get(WEB_SEARCH_REQUESTS_FIELD)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _source_from(annotation):
+    """One kept source from one annotation, or None when it is not a
+    url_citation with a web address."""
+    if not isinstance(annotation, dict) or annotation.get(ANNOTATION_TYPE_FIELD) != URL_CITATION:
+        return None
+    citation = annotation.get(URL_CITATION)
+    if not isinstance(citation, dict):
+        return None
+    url = citation.get(CITATION_URL_FIELD)
+    if not isinstance(url, str) or not url.startswith(WEB_ADDRESS_PREFIXES):
+        return None
+    title = citation.get(CITATION_TITLE_FIELD)
+    uncited = citation.get(CITATION_UNCITED_FIELD)
+    cited = None
+    if uncited is True:
+        cited = False
+    elif uncited is False:
+        cited = True
+    return {
+        SOURCE_URL: url[:SOURCE_URL_MAX_CHARS],
+        SOURCE_TITLE: title[:SOURCE_TITLE_MAX_CHARS] if isinstance(title, str) else None,
+        SOURCE_CITED: cited,
+    }
+
+
+def _web_sources_from(message, max_sources):
+    """At most `max_sources` sources from the message's annotations, in order."""
+    annotations = message.get(ANNOTATIONS_FIELD) if isinstance(message, dict) else None
+    if not isinstance(annotations, list):
+        return ()
+    kept = []
+    for annotation in annotations:
+        if len(kept) >= max_sources:
+            break
+        source = _source_from(annotation)
+        if source is not None:
+            kept.append(source)
+    return tuple(kept)
+
+
+def _chat_from_response(model, response, secret, web_search=None):
     parsed_ok, data = _parse_json(response.body)
     obj = data if isinstance(data, dict) else {}
     usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
@@ -655,6 +779,8 @@ def _chat_from_response(model, response, secret):
     content = message.get("content") if message is not None else None
     reasoning_details = message.get("reasoning_details") if message is not None else None
 
+    searched = web_search is not None
+
     def result(failure):
         return ChatResult(
             model=model,
@@ -667,6 +793,9 @@ def _chat_from_response(model, response, secret):
             failure=failure,
             served_model=_served_model_from(obj),
             reasoning_tokens=_reasoning_tokens_from(usage),
+            web_search=searched,
+            web_searches=_web_searches_from(usage) if searched else None,
+            web_sources=_web_sources_from(message, web_search.max_sources) if searched else (),
         )
 
     if response.status != HTTP_OK:
@@ -855,7 +984,26 @@ def _check_reasoning_effort(reasoning_effort):
         raise ValueError("reasoning_effort must be None or a non-empty string")
 
 
-def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body, reasoning_effort=None):
+def _whole_number(value, name, minimum):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError("web_search.%s must be a whole number of at least %d" % (name, minimum))
+
+
+def _check_web_search(web_search):
+    if web_search is None:
+        return
+    if not isinstance(web_search, WebSearch):
+        raise ValueError("web_search must be None or a WebSearch")
+    engine = web_search.engine
+    if not isinstance(engine, str) or not engine or any(
+            ch.isspace() or not ch.isprintable() for ch in engine):
+        raise ValueError("web_search.engine must be one word of text")
+    for name in ("max_uses", "max_results", "max_characters", "max_sources"):
+        _whole_number(getattr(web_search, name), name, 1)
+
+
+def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body, reasoning_effort=None,
+                          web_search=None):
     # Messages here never include the key itself.
     if not isinstance(api_key, str) or not api_key:
         raise ValueError("api_key must be a non-empty string")
@@ -870,6 +1018,7 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body, reaso
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be positive")
     _check_reasoning_effort(reasoning_effort)
+    _check_web_search(web_search)
     if extra_body is None:
         return None
     if not isinstance(extra_body, collections.abc.Mapping):
@@ -898,35 +1047,29 @@ def _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body, reaso
 # -- Public functions ------------------------------------------------------
 
 
-def chat_completion(
-    model: str,
-    messages: Sequence[Mapping[str, Any]],
-    *,
-    api_key: str,
-    timeout: float,
-    max_output_tokens: Optional[int],
-    transport: Any,
-    extra_body: Optional[Mapping[str, Any]] = None,
-    reasoning_effort: Optional[str] = None
-) -> ChatResult:
-    """One chat completion for one model. Never raises for a failed call.
+def _search_tool(web_search):
+    return [{
+        TOOL_TYPE_FIELD: WEB_SEARCH_TOOL_TYPE,
+        TOOL_PARAMETERS_FIELD: {
+            SEARCH_ENGINE_PARAMETER: web_search.engine,
+            SEARCH_MAX_USES_PARAMETER: web_search.max_uses,
+            SEARCH_MAX_RESULTS_PARAMETER: web_search.max_results,
+            SEARCH_MAX_CHARACTERS_PARAMETER: web_search.max_characters,
+        },
+    }]
 
-    `max_output_tokens=None` sends no cap; an int is sent as `max_tokens`.
-    `extra_body` is the only way to add request fields: a mapping whose names
-    must all be in EXTRA_BODY_ALLOWED_FIELDS (only `response_format`).
-    `reasoning_effort=None` sends no reasoning field; a level is sent as
-    `"reasoning": {"effort": <level>}`.
-    The key must be ASCII.
-    Invalid arguments, including messages or fields that cannot be encoded
-    as JSON, raise ValueError before any request is sent.
-    """
-    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body,
-                                   reasoning_effort)
+
+def _request_once(model, messages, api_key, timeout, max_output_tokens, transport, fields,
+                  reasoning_effort, web_search):
+    """One request; an unscrubbed ChatResult. Raises ValueError for a body
+    that cannot be encoded as JSON."""
     payload = {MODEL_FIELD: model, MESSAGES_FIELD: list(messages)}
     if max_output_tokens is not None:
         payload[CAP_FIELD] = max_output_tokens
     if reasoning_effort is not None:
         payload[REASONING_FIELD] = {REASONING_EFFORT_FIELD: reasoning_effort}
+    if web_search is not None:
+        payload[TOOLS_FIELD] = _search_tool(web_search)
     if fields:
         payload.update(fields)
     headers = {
@@ -942,23 +1085,74 @@ def chat_completion(
         ) from None
     response, failure = _send(transport, METHOD_POST, CHAT_COMPLETIONS_URL, headers, body, timeout)
     if failure is not None:
-        result = ChatResult(
+        return ChatResult(
             model=model, ok=False, content=None, finish_reason=None, usage=None,
             cost=None, reasoning_details=None, failure=failure,
+            web_search=web_search is not None,
         )
-    else:
-        result = _chat_from_response(model, response, api_key)
+    return _chat_from_response(model, response, api_key, web_search)
+
+
+def _refused_for_the_tool(result):
+    """Whether a call sent with the web search tool is sent once more
+    without it: an HTTP 400, 404 or 422 refusal that the run does not stop
+    on and that reported no cost, so a second request cannot pay twice."""
+    failure = result.failure
+    if result.ok or failure is None or failure.kind != KIND_HTTP_STATUS:
+        return False
+    if failure.http_status not in SEARCH_RETRY_STATUSES:
+        return False
+    if limit_refusal(failure) is not None or refused_unpaid(failure):
+        return False
+    return not result.cost
+
+
+def chat_completion(
+    model: str,
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    api_key: str,
+    timeout: float,
+    max_output_tokens: Optional[int],
+    transport: Any,
+    extra_body: Optional[Mapping[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
+    web_search: Optional[WebSearch] = None
+) -> ChatResult:
+    """One chat completion for one model. Never raises for a failed call.
+
+    `max_output_tokens=None` sends no cap; an int is sent as `max_tokens`.
+    `extra_body` is the only way to add request fields: a mapping whose names
+    must all be in EXTRA_BODY_ALLOWED_FIELDS (only `response_format`).
+    `reasoning_effort=None` sends no reasoning field; a level is sent as
+    `"reasoning": {"effort": <level>}`. `web_search=None` sends no tool; a
+    WebSearch is sent as the `tools` field, and a refusal of it may be sent
+    once more without the tool (see the module's description).
+    The key must be ASCII.
+    Invalid arguments, including messages or fields that cannot be encoded
+    as JSON, raise ValueError before any request is sent.
+    """
+    fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body,
+                                   reasoning_effort, web_search)
+    result = _request_once(model, messages, api_key, timeout, max_output_tokens, transport,
+                           fields, reasoning_effort, web_search)
+    if web_search is not None and _refused_for_the_tool(result):
+        reason = result.failure.message
+        result = _request_once(model, messages, api_key, timeout, max_output_tokens, transport,
+                               fields, reasoning_effort, None)
+        result = dataclasses.replace(result, web_search=True, web_search_dropped=True,
+                                     web_search_dropped_reason=reason)
     return _scrub(result, api_key)
 
 
 def _isolated_call(pair, api_key, timeout, max_output_tokens, transport, extra_body,
-                   reasoning_effort):
+                   reasoning_effort, web_search):
     """One call of a batch: an unexpected exception becomes this call's failure."""
     try:
         return chat_completion(
             pair.model, pair.messages, api_key=api_key, timeout=timeout,
             max_output_tokens=max_output_tokens, transport=transport, extra_body=extra_body,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning_effort, web_search=web_search,
         )
     except Exception as exc:
         failure = Failure(
@@ -971,6 +1165,7 @@ def _isolated_call(pair, api_key, timeout, max_output_tokens, transport, extra_b
             ChatResult(
                 model=pair.model, ok=False, content=None, finish_reason=None, usage=None,
                 cost=None, reasoning_details=None, failure=failure,
+                web_search=web_search is not None,
             ),
             api_key,
         )
@@ -989,9 +1184,11 @@ def chat_completions_batch(
     transport: Any,
     extra_body: Optional[Mapping[str, Any]] = None,
     on_result: Optional[Callable[[int, ChatResult], Any]] = None,
-    reasoning_effort: Optional[str] = None
+    reasoning_effort: Optional[str] = None,
+    web_search: Optional[WebSearch] = None
 ) -> List[ChatResult]:
-    """Several chat completions at once, one thread per call.
+    """Several chat completions at once, one thread per call. `web_search`
+    (None for none) goes with every call of the batch.
 
     `calls` is an ordered sequence of `ChatCall(model, messages)` (or
     `(model, messages)` pairs); each call carries its own messages, and the
@@ -1017,14 +1214,14 @@ def chat_completions_batch(
             raise ValueError("each call needs a non-empty model id")
         pairs.append(ChatCall(model, list(messages)))
     fields = _check_chat_arguments(api_key, timeout, max_output_tokens, extra_body,
-                                   reasoning_effort)
+                                   reasoning_effort, web_search)
     if not pairs:
         return []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(pairs)) as pool:
         futures = [
             pool.submit(
                 _isolated_call, pair, api_key, timeout, max_output_tokens, transport, fields,
-                reasoning_effort,
+                reasoning_effort, web_search,
             )
             for pair in pairs
         ]
@@ -1061,7 +1258,8 @@ def chat_completions_parallel(
     max_output_tokens: Optional[int],
     transport: Any,
     extra_body: Optional[Mapping[str, Any]] = None,
-    reasoning_effort: Optional[str] = None
+    reasoning_effort: Optional[str] = None,
+    web_search: Optional[WebSearch] = None
 ) -> List[ChatResult]:
     """Convenience form of `chat_completions_batch`: the same messages to each model.
 
@@ -1071,6 +1269,7 @@ def chat_completions_parallel(
         [ChatCall(model, messages) for model in models],
         api_key=api_key, timeout=timeout, max_output_tokens=max_output_tokens,
         transport=transport, extra_body=extra_body, reasoning_effort=reasoning_effort,
+        web_search=web_search,
     )
 
 

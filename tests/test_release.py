@@ -171,11 +171,13 @@ DEFAULT_LINEUP_IDS = {"~openai/gpt-sol-latest", "~google/gemini-flash-latest",
 # package of PRESET_PACKAGE_BYTES, typical and with every call at its cap.
 PRESETS_HEADING = "## Presets"
 PRESET_PACKAGE_BYTES = 2000
-PRESET_COLUMNS = 8
+PRESET_COLUMNS = 9
 NO_EFFORT_CELL = "not sent"
+SEARCH_ON_CELL = "on"
+SEARCH_OFF_CELL = "off"
 # The settings a preset governs, and the one default cell they all show.
 GOVERNED_KEYS = ("council_models", "chairman_model", "checker_model", "reasoning_effort",
-                 "per_run_limit_usd")
+                 "per_run_limit_usd", "web_search")
 GOVERNED_CELL = "the preset's"
 
 # The settings table's Allowed column, and the bounds it states for a
@@ -195,7 +197,11 @@ KEY_LENGTH_CELL = "%d characters or more"
 PROSE_DEFAULT = re.compile(r"`([a-z_]+)`(?: setting)?, default \$?([0-9][0-9,]*(?:\.[0-9]+)?)")
 PROSE_ALLOWED = re.compile(r"`([a-z_]+)`, default [^,]+, allowed ([0-9]+) to ([0-9]+)")
 PROSE_DEFAULTS_STATED = ("per_run_limit_usd", "monthly_limit_usd", "ticket_lifetime_seconds",
-                         "run_lifetime_seconds")
+                         "run_lifetime_seconds", "web_search_max_uses", "web_search_price_usd")
+# The README's cap on the search fee: four members, each at its most
+# searches, at the price per search.
+SEARCH_FEE_SENTENCE = re.compile(
+    r"so the search fee is at most \$([0-9]+\.[0-9]+) a run with ([a-z]+) members")
 
 # The README's paid-call counts. A run makes one answer and one review per
 # council model, one chairman call and one second look, and between one
@@ -261,6 +267,17 @@ REQUIRED_STATEMENTS = (
     ("## Saved runs and the spend ledger", "is recorded at $0 and not as an estimate"),
     ("## The OpenRouter key", "that identifier is replaced with `[redacted]` in everything the "
                               "plugin stores or returns"),
+    ("## What is sent, and to whom", "each council member writes its own search queries from the "
+                                     "question and the context package"),
+    ("## What is sent, and to whom", "Each query goes through OpenRouter to the search company, "
+                                     "Exa unless the `web_search_engine` setting names"),
+    ("## What is sent, and to whom", "which keeps its own retention policy"),
+    ("## Limits of a run", "text from a web page can steer a member's answer; the other members' "
+                           "reviews are the check on it"),
+    ("## Limits of a run", "OpenRouter marks its web search tool as beta"),
+    ("## What a run costs", "The estimate counts every web search the settings allow"),
+    ("## What a run costs", "Changing `web_search_engine` means setting `web_search_price_usd` to "
+                            "that engine's price too"),
 )
 FLAT_STATEMENTS = (
     "and so does the short form `/council`",
@@ -505,6 +522,17 @@ def shipped_defaults():
     return {setting.key: getattr(loaded, setting.key) for setting in config.SETTINGS}
 
 
+def search_allowance(defaults):
+    """The estimate's search allowance from the settings, or None with search off."""
+    if not defaults["web_search"]:
+        return None
+    return costs.SearchAllowance(
+        max_uses=defaults["web_search_max_uses"], max_results=defaults["web_search_max_results"],
+        max_characters=defaults["web_search_max_characters"],
+        step_overhead_tokens=defaults["web_search_step_overhead_tokens"],
+        price_usd=defaults["web_search_price_usd"])
+
+
 def estimate_at(defaults, package_bytes, models=PRICE_FIXTURE):
     chairman = defaults["chairman_model"]
     return costs.estimate_run(
@@ -518,7 +546,8 @@ def estimate_at(defaults, package_bytes, models=PRICE_FIXTURE):
         answer_tokens=defaults["estimate_answer_tokens"],
         reasoning_multiplier=defaults["estimate_reasoning_multiplier"],
         bytes_per_token=defaults["estimate_bytes_per_token"],
-        prompt_overhead_bytes=dict(orchestrator.PROMPT_OVERHEAD_BYTES))
+        prompt_overhead_bytes=orchestrator.prompt_overhead_bytes(defaults["web_search"]),
+        web_search=search_allowance(defaults))
 
 
 def to_cents(amount):
@@ -574,7 +603,18 @@ def cost_problems(text, defaults):
     if len(reach) != 1 or int(reach[0].replace(",", "")) != expected:
         problems.append("the README does not give the per-run limit's reach as about %s bytes"
                         % "{:,}".format(expected))
+    members = len(defaults["council_models"])
+    fee = (members * defaults["web_search_max_uses"]
+           * decimal.Decimal(repr(defaults["web_search_price_usd"])))
+    if SEARCH_FEE_SENTENCE.findall(plain) != [(_plain_money(fee), COUNT_WORDS.get(members))]:
+        problems.append("the README does not give the search fee's cap as $%s for %s members"
+                        % (_plain_money(fee), COUNT_WORDS.get(members)))
     return problems
+
+
+def _plain_money(amount):
+    text = format(amount, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def key_length_problems(text):
@@ -669,7 +709,7 @@ def prose_figure_problems(text, manifest):
 def preset_values(preset):
     return {"council_models": preset.council_models, "chairman_model": preset.chairman_model,
             "checker_model": preset.checker_model, "reasoning_effort": preset.reasoning_effort,
-            "per_run_limit_usd": preset.per_run_limit_usd}
+            "per_run_limit_usd": preset.per_run_limit_usd, "web_search": preset.web_search}
 
 
 def preset_table_problems(text, presets, defaults):
@@ -696,6 +736,7 @@ def preset_table_problems(text, presets, defaults):
             "`%s`" % preset.chairman_model,
             "`%s`" % preset.checker_model,
             "`%s`" % preset.reasoning_effort if preset.reasoning_effort else NO_EFFORT_CELL,
+            SEARCH_ON_CELL if preset.web_search else SEARCH_OFF_CELL,
             "$" + to_cents(decimal.Decimal(repr(preset.per_run_limit_usd))),
             "$" + to_cents(estimate.total),
             "$" + to_cents(estimate.total_at_cap),
@@ -1016,26 +1057,52 @@ class TestCostFigures(unittest.TestCase):
         self.assertEqual(cost_problems(read_text(REPO_ROOT, README_FILE), shipped_defaults()), [])
 
     def test_the_figures_at_todays_defaults(self):
-        # The default preset is balanced. 2,000 bytes is 500 tokens. Input,
-        # with no prompt overhead: answers 500 x (2+1.5+2+4)e-6 = 0.00475;
-        # reviews (500 + 3 x 1500) x 9.5e-6 = 0.0475; chairman (Opus) (500 + 8
-        # x 1500) x 4e-6 = 0.05; second look (500 + 4 x 1500) x 2e-6 = 0.013;
-        # four passes 4 x 500 x 2e-6 = 0.004; 0.11925 in all. Output, 1500 x 3
-        # = 4500 tokens a call: members 2 x 4500 x (10+7.5+10+20)e-6 = 0.4275;
-        # chairman 4500 x 20e-6 = 0.09; second look and four passes 5 x 4500 x
-        # 10e-6 = 0.225; 0.7425. Total 0.86175; the prompt overheads add about
-        # 0.0083 of input: 0.87 to the cent. At the cap of 16,000: 2 x 16000 x
-        # 47.5e-6 = 1.52, 16000 x 20e-6 = 0.32, 5 x 16000 x 10e-6 = 0.8; 2.64 +
-        # 0.11925 + 0.0083 = 2.77. The reach: each byte more adds a quarter
-        # token to all 14 calls, whose input prices sum to 9.5e-6 + 9.5e-6 +
-        # 4e-6 + 2e-6 + 4 x 2e-6 = 33e-6 a token, so the $2 limit is reached
-        # about (2.00 - 0.870) / 33e-6 x 4 = 137,000 bytes above 2,000, near
-        # 139,000, which rounds down to 138,000.
+        # The default preset is balanced, with web search on. 2,000 bytes is
+        # 500 tokens. Without search and with no prompt overhead: input,
+        # answers 500 x (2+1.5+2+4)e-6 = 0.00475; reviews (500 + 3 x 1500) x
+        # 9.5e-6 = 0.0475; chairman (Opus) (500 + 8 x 1500) x 4e-6 = 0.05;
+        # second look (500 + 4 x 1500) x 2e-6 = 0.013; four passes 4 x 500 x
+        # 2e-6 = 0.004; 0.11925 in all. Output, 1500 x 3 = 4500 tokens a call:
+        # members 2 x 4500 x (10+7.5+10+20)e-6 = 0.4275; chairman 4500 x 20e-6 =
+        # 0.09; second look and four passes 5 x 4500 x 10e-6 = 0.225; 0.7425.
+        # Total 0.86175. Search, at 3 searches of 5 results of 2,000
+        # characters and 1,300 tokens a step: each answer reads 4 x (500 +
+        # 1300) + ceil(10000 / 4) x 6 = 22200 tokens instead of 500, 21700 x
+        # 9.5e-6 = 0.20615 more, and the fee is 4 x 3 x 0.007 = 0.084; 1.1519.
+        # The prompt overheads (the answer's 667 bytes with the search
+        # paragraph, 22868 - 22200 = 668 tokens a member, x 9.5e-6 = 0.0063;
+        # the other calls' about 0.0073) add about 0.0136: 1.17 to the cent.
+        # At the cap of 16,000: 2 x 16000 x 47.5e-6 = 1.52, 16000 x 20e-6 =
+        # 0.32, 5 x 16000 x 10e-6 = 0.8; 2.64 + 0.11925 + 0.20615 + 0.084 +
+        # 0.0136 = 3.06. The reach: each byte more adds a quarter token to the
+        # ten other calls, whose input prices sum to 9.5e-6 + 4e-6 + 2e-6 + 4 x
+        # 2e-6 = 23.5e-6 a token, and one token to each answer (read at four
+        # steps), 9.5e-6; 15.375e-6 a byte in all, so the $2 limit is reached
+        # about (2.00 - 1.1655) / 15.375e-6 = 54,000 bytes above 2,000, near
+        # 56,300, which rounds down to 56,000.
         defaults = shipped_defaults()
+        self.assertIs(defaults["web_search"], True)
+        estimate = estimate_at(defaults, 2000)
+        self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
+                         ("1.17", "3.06"))
+        self.assertEqual(limit_reach(defaults), 56000)
+        self.assertEqual(estimate.search_fee, decimal.Decimal("0.084"))
+
+    def test_the_figures_with_search_off(self):
+        # The same lineup with search off is the figure of the version before:
+        # 0.86175 + about 0.0083 of prompt overheads = 0.87; at the cap 2.64 +
+        # 0.11925 + 0.0083 = 2.77.
+        defaults = dict(shipped_defaults(), web_search=False)
         estimate = estimate_at(defaults, 2000)
         self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
                          ("0.87", "2.77"))
-        self.assertEqual(limit_reach(defaults), 138000)
+
+    def test_the_search_fee_changed_in_the_code_only_is_caught(self):
+        for change in (dict(web_search_price_usd=0.005), dict(web_search_max_uses=2)):
+            with self.subTest(change=change):
+                defaults = dict(shipped_defaults(), **change)
+                self.assertNotEqual(cost_problems(read_text(REPO_ROOT, README_FILE), defaults),
+                                    [])
 
     def test_answer_length_changed_without_the_readme_is_caught(self):
         defaults = dict(shipped_defaults(), estimate_answer_tokens=1600)
@@ -1050,8 +1117,10 @@ class TestCostFigures(unittest.TestCase):
     def test_each_stale_cost_statement_is_caught(self):
         text = read_text(REPO_ROOT, README_FILE)
         for old, new in (
-                ("is estimated at $0.87 for a short question",
-                 "is estimated at $0.86 for a short question"),
+                ("is estimated at $1.17 for a short question",
+                 "is estimated at $0.87 for a short question"),
+                ("so the search fee is at most $0.084 a run",
+                 "so the search fee is at most $0.063 a run"),
                 ("for its six models on", "for its five models on"),
                 ("for its six models on 2026-11-30;", "for its six models on 2026-11-28;"),
                 ("at the prices OpenRouter listed on 2026-11-30,",
@@ -1510,7 +1579,7 @@ class TestPresetTable(unittest.TestCase):
         # karpathy at 2,000 bytes is the shipped estimate: $0.99 and $3.20.
         row = [cells for cells in table_rows(readme_sections(readme_text())[PRESETS_HEADING])
                if cells[0] == "`karpathy`"][0]
-        self.assertEqual(row[6:], ["$0.99", "$3.20"])
+        self.assertEqual(row[7:], ["$0.99", "$3.20"])
 
     def test_a_member_changed_in_the_readme_only_is_caught(self):
         planted = changed(readme_text(), "`x-ai/grok-4.3`", "`x-ai/grok-4.2`")

@@ -193,6 +193,63 @@
       "default": 3600,
       "min": 60,
       "max": 86400
+    },
+    "web_search": {
+      "type": "string",
+      "title": "Web search for the council",
+      "description": "Whether the council members may search the web in their first answers: on or off, written in lower case. An empty value takes the preset's: on in balanced and max, off in budget and karpathy. With search on, a member writes its own search queries from the question and the context, and each query goes through OpenRouter to the search engine's company."
+    },
+    "web_search_engine": {
+      "type": "string",
+      "title": "Web search engine",
+      "description": "The search engine OpenRouter uses for the council members' searches: exa, parallel or perplexity, written in lower case. Changing it means setting its price per search too.",
+      "default": "exa"
+    },
+    "web_search_max_uses": {
+      "type": "number",
+      "title": "Most searches per answer",
+      "description": "The most web searches one council member may make in one answer, from 1 to 10. The estimate counts every one.",
+      "default": 3,
+      "min": 1,
+      "max": 10
+    },
+    "web_search_max_results": {
+      "type": "number",
+      "title": "Results per search",
+      "description": "The most results one web search brings back, from 1 to 10.",
+      "default": 5,
+      "min": 1,
+      "max": 10
+    },
+    "web_search_max_characters": {
+      "type": "number",
+      "title": "Characters per result",
+      "description": "The most characters of page text one search result brings back, from 1 to 100000.",
+      "default": 2000,
+      "min": 1,
+      "max": 100000
+    },
+    "web_search_price_usd": {
+      "type": "number",
+      "title": "Price per search (USD)",
+      "description": "The search engine's price for one web search in US dollars, used by the cost estimate. 0 or more. The default is Exa's price; set the engine's own price when you change the engine.",
+      "default": 0.007,
+      "min": 0
+    },
+    "web_search_step_overhead_tokens": {
+      "type": "number",
+      "title": "Search tool overhead (tokens)",
+      "description": "The prompt tokens the cost estimate adds at each step of a searched answer for the search tool itself. A whole number of 0 or more. A best guess from a few real searched calls.",
+      "default": 1300,
+      "min": 0
+    },
+    "web_search_max_sources": {
+      "type": "number",
+      "title": "Sources kept per answer",
+      "description": "The most web sources kept for one answer in the saved run, each as its address, title and whether the answer cited it, from 1 to 100.",
+      "default": 15,
+      "min": 1,
+      "max": 100
     }
   },
   "mcpServers": {
@@ -229,7 +286,15 @@
         "CLAUDE_PLUGIN_OPTION_DETAILS_MAX_CHARS": "${user_config.details_max_chars}",
         "CLAUDE_PLUGIN_OPTION_RUN_DEADLINE_SECONDS": "${user_config.run_deadline_seconds}",
         "CLAUDE_PLUGIN_OPTION_TICKET_LIFETIME_SECONDS": "${user_config.ticket_lifetime_seconds}",
-        "CLAUDE_PLUGIN_OPTION_RUN_LIFETIME_SECONDS": "${user_config.run_lifetime_seconds}"
+        "CLAUDE_PLUGIN_OPTION_RUN_LIFETIME_SECONDS": "${user_config.run_lifetime_seconds}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH": "${user_config.web_search}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_ENGINE": "${user_config.web_search_engine}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_MAX_USES": "${user_config.web_search_max_uses}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_MAX_RESULTS": "${user_config.web_search_max_results}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_MAX_CHARACTERS": "${user_config.web_search_max_characters}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_PRICE_USD": "${user_config.web_search_price_usd}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_STEP_OVERHEAD_TOKENS": "${user_config.web_search_step_overhead_tokens}",
+        "CLAUDE_PLUGIN_OPTION_WEB_SEARCH_MAX_SOURCES": "${user_config.web_search_max_sources}"
       }
     }
   }
