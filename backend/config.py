@@ -119,7 +119,7 @@ GOVERNED_KEYS = tuple(field.name for field in dataclasses.fields(Preset) if fiel
 
 SETTINGS = (
     Setting("openrouter_api_key", KIND_SECRET, sensitive=True, required=True),
-    Setting("preset", KIND_STRING, default="karpathy"),
+    Setting("preset", KIND_STRING, default="balanced"),
     # No default for the next four and the per-run limit: unset means the preset's.
     Setting("council_models", KIND_MODEL_LIST),
     Setting("chairman_model", KIND_STRING),

@@ -208,7 +208,9 @@ def make_env(tmp, overrides):
         PREFIX + "LEDGER_PATH": os.path.join(tmp, "ledger.jsonl"),
         # The figures of these tests were worked out at a pass limit of 2, a
         # 120-second call limit, a 600-second run deadline and an 8,000-token
-        # cap; a test of a shipped default passes that setting as None.
+        # cap, on the karpathy preset (no reasoning effort sent); a test of a
+        # shipped default passes that setting as None.
+        PREFIX + "PRESET": "karpathy",
         PREFIX + "CHECKER_MAX_PASSES": "2",
         PREFIX + "REQUEST_TIMEOUT_SECONDS": "120",
         PREFIX + "RUN_DEADLINE_SECONDS": "600",

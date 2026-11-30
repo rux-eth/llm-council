@@ -128,8 +128,8 @@ REACH_STEP = 1000
 
 # Prices of the 11 models of the four presets on OpenRouter's list of
 # 2026-11-28, in US dollars per token (prompt, completion). The default
-# preset's four: $8 and $40 per million for the first, $2 and $10 for the next
-# two (one of them also the chairman and the checker), $2 and $6 for the last.
+# preset's (balanced) members: $2 and $10 per million for the first three
+# (the second also the checker), $2 and $6 for the last; its chairman $4 and $20.
 # A test checks the default lineup against ids written by hand, so a changed
 # default model makes it fail by name rather than estimate wrongly.
 PRICE_FIXTURE = tuple({"id": model_id, "pricing": {"prompt": prompt, "completion": completion}}
@@ -146,8 +146,9 @@ PRICE_FIXTURE = tuple({"id": model_id, "pricing": {"prompt": prompt, "completion
     ("~anthropic/claude-opus-latest", "0.000004", "0.00002"),
     ("~anthropic/claude-fable-latest", "0.000008", "0.00004"),
 ))
-DEFAULT_LINEUP_IDS = {"~openai/gpt-astra-latest", "~google/gemini-pro-latest",
-                      "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest"}
+DEFAULT_LINEUP_IDS = {"~openai/gpt-sol-latest", "~google/gemini-pro-latest",
+                      "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest",
+                      "~anthropic/claude-opus-latest"}
 
 # The presets section: one row per preset with its members in call order, its
 # chairman, checker, reasoning effort, per-run limit, and its estimate for a
@@ -927,7 +928,7 @@ class TestSettingsTable(ScratchCase):
             readme_sections(read_text(REPO_ROOT, README_FILE))[SETTINGS_HEADING])}
         self.assertEqual(rows["`openrouter_api_key`"][1], "none (required)")
         self.assertEqual(rows["`checker_model`"][1], "the preset's")
-        self.assertEqual(rows["`preset`"][1], "`karpathy`")
+        self.assertEqual(rows["`preset`"][1], "`balanced`")
         for key in GOVERNED_KEYS:
             self.assertEqual(rows["`%s`" % key][1], "the preset's")
 
@@ -986,25 +987,26 @@ class TestCostFigures(unittest.TestCase):
         self.assertEqual(cost_problems(read_text(REPO_ROOT, README_FILE), shipped_defaults()), [])
 
     def test_the_figures_at_todays_defaults(self):
-        # At four passes with no prompt overhead: 0.983 and 1.655 (one more
-        # checker pass of 500 tokens in and 4,500 out at $2/$10 per million
-        # adds 0.001 + 0.045 = 0.046 to 0.891 twice; at the cap 8,000 out adds
-        # 0.001 + 0.08 = 0.081 to 1.493 twice). The prompt overheads add about
-        # 0.0093 of input: 0.99 and 1.66 to the cent. The reach: each byte more
-        # adds a quarter token to all 14 calls, whose input prices sum to 14e-6
-        # + 14e-6 + 2e-6 + 4 x 2e-6 + 2e-6 = 40e-6 a token, so the $2 limit is
-        # reached about (2.00 - 0.992) / 40e-6 x 4 = 100,800 bytes above 2,000,
-        # near 102,800, which rounds down to 102,000. The cap is now 16,000
-        # tokens: each of the 14 calls may write 8,000 more. Output prices a
-        # token: members 40e-6 + 10e-6 + 10e-6 + 6e-6 = 66e-6, each member
-        # answering and reviewing, 2 x 66e-6 = 132e-6; chairman, four checker
-        # passes and the second look on Gemini, 6 x 10e-6 = 60e-6; 192e-6 in
-        # all. 8,000 x 192e-6 = 1.536 more at the cap: 1.664 + 1.536 = 3.200.
+        # The default preset is balanced. 2,000 bytes is 500 tokens. Input,
+        # with no prompt overhead: answers 500 x (2+2+2+2)e-6 = 0.004; reviews
+        # (500 + 3 x 1500) x 8e-6 = 0.04; chairman (Opus) (500 + 8 x 1500) x
+        # 4e-6 = 0.05; second look (500 + 4 x 1500) x 2e-6 = 0.013; four passes
+        # 4 x 500 x 2e-6 = 0.004; 0.111 in all. Output, 1500 x 3 = 4500 tokens
+        # a call: members 2 x 4500 x (10+10+10+6)e-6 = 0.324; chairman 4500 x
+        # 20e-6 = 0.09; second look and four passes 5 x 4500 x 10e-6 = 0.225;
+        # 0.639. Total 0.750; the prompt overheads add about 0.0078 of input:
+        # 0.76 to the cent. At the cap of 16,000: 2 x 16000 x 36e-6 = 1.152,
+        # 16000 x 20e-6 = 0.32, 5 x 16000 x 10e-6 = 0.8; 2.272 + 0.111 +
+        # 0.0078 = 2.39. The reach: each byte more adds a quarter token to all
+        # 14 calls, whose input prices sum to 8e-6 + 8e-6 + 4e-6 + 2e-6 + 4 x
+        # 2e-6 = 30e-6 a token, so the $2 limit is reached about (2.00 -
+        # 0.758) / 30e-6 x 4 = 165,600 bytes above 2,000, near 167,600, which
+        # rounds down to 167,000.
         defaults = shipped_defaults()
         estimate = estimate_at(defaults, 2000)
         self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
-                         ("0.99", "3.20"))
-        self.assertEqual(limit_reach(defaults), 102000)
+                         ("0.76", "2.39"))
+        self.assertEqual(limit_reach(defaults), 167000)
 
     def test_answer_length_changed_without_the_readme_is_caught(self):
         defaults = dict(shipped_defaults(), estimate_answer_tokens=1600)
@@ -1329,8 +1331,9 @@ class TestPresetTable(unittest.TestCase):
         self.assertNotEqual(preset_table_problems(readme_text(), presets, shipped_defaults()), [])
 
     def test_the_default_preset_changed_in_the_code_only_is_caught(self):
-        balanced = [p for p in config.PRESETS if p.name == "balanced"][0]
-        defaults = dict(shipped_defaults(), preset="balanced", **preset_values(balanced))
+        # The default is balanced; a code-only change to karpathy is caught.
+        karpathy = [p for p in config.PRESETS if p.name == "karpathy"][0]
+        defaults = dict(shipped_defaults(), preset="karpathy", **preset_values(karpathy))
         self.assertNotEqual(cost_problems(readme_text(), defaults), [])
 
     def test_a_row_missing_is_caught(self):

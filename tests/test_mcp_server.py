@@ -380,7 +380,7 @@ class TestManifest(unittest.TestCase):
         # Empty means the preset's lineup, so no default is shipped here.
         self.assertNotIn("default", models)
         self.assertEqual(options["preset"]["type"], "string")
-        self.assertEqual(options["preset"]["default"], "karpathy")
+        self.assertEqual(options["preset"]["default"], "balanced")
         self.assertEqual(options["chairman_model"]["type"], "string")
         self.assertNotIn("default", options["chairman_model"])
         self.assertNotIn("default", options["reasoning_effort"])

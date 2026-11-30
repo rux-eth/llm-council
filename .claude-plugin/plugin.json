@@ -22,7 +22,7 @@
       "type": "string",
       "title": "Preset",
       "description": "The named lineup that supplies the council models, the chairman, the checker, the reasoning effort and the per-run limit for any of those settings left empty: budget, balanced, max or karpathy, written in lower case. The budget and max lineups are best guesses.",
-      "default": "karpathy"
+      "default": "balanced"
     },
     "council_models": {
       "type": "string",

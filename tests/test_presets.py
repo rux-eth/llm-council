@@ -180,8 +180,11 @@ class TestResolution(unittest.TestCase):
                     self.assertEqual(getattr(loaded, key), expected)
                     self.assertIs(type(getattr(loaded, key)), type(expected))
 
-    def test_nothing_set_is_the_karpathy_row(self):
-        for loaded in (load(), load(preset="karpathy"), load(preset=" karpathy\n")):
+    def test_nothing_set_is_the_balanced_row(self):
+        loaded = load()
+        self.assertEqual(loaded.preset, "balanced")
+        self.assert_row(loaded, "balanced")
+        for loaded in (load(preset="karpathy"), load(preset=" karpathy\n")):
             self.assertEqual(loaded.preset, "karpathy")
             self.assert_row(loaded, "karpathy")
 
@@ -470,7 +473,9 @@ class TestEffortCheck(ot.Base):
 
     def test_no_effort_needs_no_reasoning_entries(self):
         plain = [{"id": i, "pricing": {"prompt": p, "completion": c}} for i, (p, c) in PRICES.items()]
-        self.assertTrue(config.check_reasoning_effort(load(), plain).ok)
+        self.assertTrue(config.check_reasoning_effort(load(preset="karpathy"), plain).ok)
+        # The default, balanced, sends an effort, so it needs the entries.
+        self.assertFalse(config.check_reasoning_effort(load(), plain).ok)
         self.assertFalse(config.check_reasoning_effort(load(preset="budget"), plain).ok)
         self.assertTrue(config.check_reasoning_effort(load(preset="budget"), price_list()).ok)
 

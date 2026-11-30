@@ -25,7 +25,7 @@ It is a fork of Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-
 
    Claude may first ask you what it could not find in your files. "I don't know" is a fine answer.
 
-Test runs on the default lineup have cost about $0.20 to $0.55 each. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
+Test runs so far have cost about $0.20 to $0.55 each. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
 
 ## What you get
 
@@ -52,7 +52,7 @@ The last line compares the answer with the position you stated, which no model e
 4. **Confidence.** The label, High, Medium, Low or Inconclusive, is computed in code from how many answers agree, the rankings, any standing objection, open gaps and what the answer rests on. The chairman may lower it by one step, never raise it.
 5. **Guard rails.** A run you type goes ahead. A run Claude starts on its own shows you a Yes or No prompt first, every time, enforced by a hook and a one-time ticket the tool server checks. Spending limits are checked before any paid call, and the key reaches only the plugin's own processes.
 
-One setting, `preset`, picks the lineup: `budget`, `balanced`, `max` or `karpathy`, the default. See "Presets". The sections below are the full reference.
+One setting, `preset`, picks the lineup: `budget`, `balanced`, the default, `max` or `karpathy`. See "Presets". The sections below are the full reference.
 
 ## Requirements
 
@@ -130,9 +130,9 @@ A run goes like this. Claude builds the context package from the conversation an
 
 At the default settings a run makes 11 to 14 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one to four checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 6, a run makes up to 16.
 
-At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.99, and at $3.20 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `karpathy`, and use the prices OpenRouter listed for its four models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.76, and at $2.39 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `balanced`, and use the prices OpenRouter listed for its five models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
 
-Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 102,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
+Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 167,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
 
 Claude usage is extra. Building the context package and relaying the answer use your Claude Code session's own model, on top of what OpenRouter charges. In test sessions, a typed run on a large default model used about $0.70 of Claude usage, and a run in plan mode about $0.53.
 
@@ -196,7 +196,7 @@ The `runs_dir` and `ledger_path` settings take an absolute path or one that star
 
 ## Presets
 
-The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `karpathy`, the lineup of the original council. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-28, first as expected and then with every call at its full output cap.
+The `preset` setting names one of four lineups. A preset supplies the council models, in the order they are called, the chairman, the checker, the reasoning effort sent with every call and the per-run limit, each for the setting you leave empty; a value you set yourself always wins. The default is `balanced`, which sends a medium reasoning effort; `karpathy` keeps the lineup of the original council and sends none, which in test runs let a model think until it ran out of time or of output tokens. The estimates are for a context package of 2,000 bytes at the prices OpenRouter listed on 2026-11-28, first as expected and then with every call at its full output cap.
 
 | Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Per-run limit | Estimate | At the cap |
 |---|---|---|---|---|---|---|---|
@@ -222,7 +222,7 @@ Every default is a judgment, not a measurement. The five settings marked "the pr
 | Setting | Default | Allowed | What it sets |
 |---|---|---|---|
 | `openrouter_api_key` | none (required) | 41 characters or more | Your OpenRouter API key. |
-| `preset` | `karpathy` | `budget`, `balanced`, `max` or `karpathy`, in lower case | The lineup that fills the five settings marked "the preset's". |
+| `preset` | `balanced` | `budget`, `balanced`, `max` or `karpathy`, in lower case | The lineup that fills the five settings marked "the preset's". |
 | `council_models` | the preset's | ids from OpenRouter's public model list, with no commas | The models that answer and rank each other. |
 | `chairman_model` | the preset's | an id from the list, or empty for the preset's | The model that writes the final answer. |
 | `checker_model` | the preset's | an id from the list, or empty for the preset's | The model that checks the context. |

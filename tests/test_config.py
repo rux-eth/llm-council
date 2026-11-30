@@ -36,16 +36,16 @@ PREFIX = "CLAUDE_PLUGIN_OPTION_"
 # Every setting this plugin declares, with its default, written out by hand
 # from the architecture's settings table.
 # The four model settings, the reasoning effort and the per-run limit are
-# those of the default preset, karpathy.
+# those of the default preset, balanced.
 EXPECTED_DEFAULTS = {
-    "preset": "karpathy",
+    "preset": "balanced",
     "council_models": (
-        "~openai/gpt-astra-latest", "~google/gemini-pro-latest",
+        "~openai/gpt-sol-latest", "~google/gemini-pro-latest",
         "~anthropic/claude-sonnet-latest", "~x-ai/grok-latest",
     ),
-    "chairman_model": "~google/gemini-pro-latest",
+    "chairman_model": "~anthropic/claude-opus-latest",
     "checker_model": "~google/gemini-pro-latest",  # the preset's checker
-    "reasoning_effort": None,  # karpathy sends none
+    "reasoning_effort": "medium",  # balanced sends medium
     "checker_max_passes": 4,
     "confidence_high_agreement": 1.0,
     "confidence_medium_agreement": 0.75,
@@ -279,7 +279,7 @@ class TestDefaultsAndOverrides(unittest.TestCase):
         # Unset options with a default arrive in the server as the default's text.
         # Options without a default arrive as their unsubstituted text.
         loaded = load(
-            preset="karpathy",
+            preset="balanced",
             council_models="${user_config.council_models}",
             chairman_model="${user_config.chairman_model}",
             checker_model="${user_config.checker_model}",
@@ -532,7 +532,7 @@ class TestManifestAgreement(unittest.TestCase):
 
     def test_shipped_defaults_by_hand(self):
         options = load_manifest()["userConfig"]
-        self.assertEqual(options["preset"]["default"], "karpathy")
+        self.assertEqual(options["preset"]["default"], "balanced")
         for key in ("council_models", "chairman_model", "checker_model", "reasoning_effort",
                     "per_run_limit_usd"):
             self.assertNotIn("default", options[key])
@@ -582,7 +582,7 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(list(options).index("reasoning_effort"),
                          list(options).index("checker_model") + 1)
         self.assertEqual(options["preset"]["type"], "string")
-        self.assertEqual(options["preset"]["default"], "karpathy")
+        self.assertEqual(options["preset"]["default"], "balanced")
         self.assertEqual(options["reasoning_effort"]["type"], "string")
         self.assertNotIn("default", options["reasoning_effort"])
         env_block = manifest["mcpServers"][SERVER_KEY]["env"]
@@ -842,7 +842,9 @@ class TestModelIdCheck(unittest.TestCase):
         listed = model_entries(*EXPECTED_DEFAULTS["council_models"])
         fake = fake_or.FakeOpenRouter().serve_model_list(listed[1:])
         check = self.run_check(loaded, fake)
-        self.assertEqual(check.missing, ("~openai/gpt-astra-latest",))
+        # The list leaves out the first member; the chairman, Opus, is not a
+        # member, so a list built from the members lacks it as well.
+        self.assertEqual(check.missing, ("~openai/gpt-sol-latest", "~anthropic/claude-opus-latest"))
 
 
 def tearDownModule():

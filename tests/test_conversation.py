@@ -462,9 +462,9 @@ class TestCeiling(unittest.TestCase):
                          (option["default"], option["min"], option["max"]))
 
     def karpathy(self, passes):
-        defaults = rt.shipped_defaults()
+        karpathy = [p for p in config.PRESETS if p.name == "karpathy"][0]
         return costs.estimate_run(
-            package_bytes=2000, council_models=defaults["council_models"],
+            package_bytes=2000, council_models=karpathy.council_models,
             chairman_model="~google/gemini-pro-latest",
             checker_model="~google/gemini-pro-latest", checker_max_passes=passes,
             models=list(rt.PRICE_FIXTURE), max_output_tokens=8000, answer_tokens=1500,
