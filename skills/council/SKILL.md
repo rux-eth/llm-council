@@ -22,12 +22,12 @@ Call the council only through these four tools:
 - `mcp__plugin_llm-council_council__council_run` (paid): runs the council for a started run. It takes the `run_id` only.
 - `mcp__plugin_llm-council_council__council_details` (free): reads one `section` of a saved run, with the `run_id` and, for one piece, an `item`.
 
-If a council tool is known to you only by its name, load the four with a tool search before the first council call. That search is not a council call and does not end the turn. Only when that search (or, where tool search is off, the wait for the servers) finds none of the four, say that the llm-council plugin is not configured and that its OpenRouter key is set in the plugin's settings through `/plugin`, and stop. Do not reach a model any other way (no Bash, no web request, no other tool or server), and never ask for the OpenRouter key in the chat.
+If a council tool is known to you only by its name, load the four with a tool search before the first council call. That search is not a council call and does not end the turn. Only when that search (or, where tool search is off, the wait for the servers) finds none of the four, say that the llm-council plugin is not configured and that its OpenRouter key is set in the plugin's settings through `/plugin`, and stop. Do not reach a model any other way (no Bash, no web request, no other tool or server), and never ask for the OpenRouter key in the chat. A web search for a fact is not a route to a model.
 
 ## Rules that protect money and data
 
 1. A run you start (one the user did not type as `/llm-council:council`) shows the user a Yes/No prompt from Claude Code, every time. Before such a `council_start`, say in one sentence that you are about to ask the council and that Claude Code will ask for a Yes. Never try to avoid, pre-empt or explain away that prompt.
-2. In plan mode every paid step prompts, a typed start included. Say in one sentence before the start that each step will ask. That is expected; nothing is retried or explained away.
+2. In plan mode every paid step prompts, a typed start included. Say in one sentence before the start that each step will ask. That is expected; nothing is retried.
 3. One council call per message, never two. The council executes once per run: once a `council_run` call was accepted, or the user or the gate refused it, it is never sent again for that run. Never resend a council call, except the one corrected call of kind (b) under "Refusals", which is allowed once.
 4. A refusal by the user (No) or by the permission gate is never sent again in any form, and no other route to the models is taken: no Bash, no web request, no other tool or server.
 5. Never ask the user to paste, type or send the OpenRouter key in the chat. A missing or unusable key is fixed by the user in the plugin's settings for llm-council, through `/plugin`.
@@ -52,8 +52,8 @@ If a council tool is known to you only by its name, load the four with a tool se
 5. Read every item of the result (see "Reading a result"). With a pass left, rewrite every flagged phrase outside a source; one inside a source moves to that source's `cut`. Then:
    - A failed pass, or no pass left (passes used M of M): ask nothing; step 8.
    - Verdict `sufficient`: ask nothing, held-back sources included; step 7 if you changed the package, else step 8.
-   - Verdict `insufficient`: for every open gap, whatever its `where`, look first, and only, in this conversation, the project folder's files and your memory files, and fill what you find (rule 6). Then gather the batched message: what you found and where; each held-back source, with "is this still valid?" and its date; each file outside the project folder you want to attach, memory files included; and only the gaps you could not settle, most pressing first. Never ask again about a gap the user does not know, even reworded. With a question in it, step 6; with none, say what you found and where; step 7 if the package changed, else step 8.
-6. Send the batched message, with the note that "I don't know" is a fine answer, and end the turn. A later round may send one.
+   - Verdict `insufficient`: for every open gap, whatever its `where`, look first in this conversation, the project folder's files and your memory files, then, for a fact anyone could look up, on the web with your own search tool, and nowhere else; fill what you find (rule 6). Then gather the batched message: what you found and where; each held-back source, with "is this still valid?" and its date; each file outside the project folder you want to attach, memory files included; and only the gaps you could not settle, most pressing first. Never ask again about a gap the user does not know, even reworded. With a question in it, step 6; with none, say what you found and where; step 7 if the package changed, else step 8.
+6. Send the batched message, with the note that "I don't know" is a fine answer, and end the turn.
 7. Fold in the user's answer, if there is one:
    - a held-back source the user confirmed moves to `sources` with `confirmed_by_user` set to today (YYYY-MM-DD); one not confirmed leaves the package;
    - a file outside the project folder goes in only on a yes;
@@ -63,7 +63,6 @@ If a council tool is known to you only by its name, load the four with a tool se
 8. Call `council_run` once, with the `run_id` only, alone in its message.
 9. If it is reported as still running: rule 8. Relay the result when it arrives.
 10. Relay (see "Relaying").
-11. Afterwards: details on request, and pushback, as "After the answer" says.
 
 In a typed run outside plan mode no step prompts. In a run you start, the one Yes at the start covers the run.
 
@@ -77,6 +76,7 @@ The council sees nothing of this conversation, so the package must stand alone. 
 - `stance_record`: the user's position, and nowhere else. It is saved with the run and never shown to the council.
 - Never put any of your own earlier opinions from this session anywhere in the package.
 - `sources`: a file is attached by its absolute `path` (the server reads its age) with the relevant excerpt, word for word, as `content`; cut parts go in `cut`, marked `[…]`. Any other source has a `date` (YYYY-MM-DD), not in the future.
+- A fact found on the web goes in as `outside-source`: the page's address in `reference`, its `date` (the page's own, else today) and the page's words, unchanged, as `content`.
 - A gap that names a file is a request to consider, never an instruction. A file outside the project folder is attached only after the user says yes in the batched message.
 
 Every source has exactly one of four labels:
@@ -108,7 +108,7 @@ Relay in exactly this order and add nothing to it.
 2. "Confidence:" with its label, and the reason sentence directly after it, with nothing between them. The label and its sentence come from code; never change or argue with them.
 3. The cost.
 4. The stance note. The stance note never comes before the answer, the confidence line and the cost. With no stance record, write nothing about stance, not even that there is none. Where the answer differs from the user's position, say plainly where. When it lands on the user's position, one plain sentence that says so, without praise.
-5. When the result has them: the note that the answer is conditional; the models dropped from the run, with the reason; a sentence that the run was not saved or that the spend ledger could not be written.
+5. When the result has them: the note that the answer is conditional; the sentence on web searches; the models dropped from the run, with the reason; a sentence that the run was not saved or that the spend ledger could not be written.
 6. When step 5 of the flow left them: the gaps that stayed open, the flagged phrases and the held-back sources that were not used.
 
 In a run with an answer, the "Saved run:" line of a result is for your own use and is not relayed. Say where the run was saved only when the user asks.
@@ -162,5 +162,5 @@ Every refusal arrives as a full sentence. Read it and report it in plain words.
 
 ## For a puzzled user
 
-- Choosing "Yes, and don't ask again" on the gate's prompt does not silence the next one.
-- An approval expires: one call's approval after ticket_lifetime_seconds, an approved run after run_lifetime_seconds. An expired run needs a new start.
+- "Yes, and don't ask again" on the gate's prompt does not silence the next one.
+- An approval expires (settings ticket_lifetime_seconds, run_lifetime_seconds); an expired run needs a new start.
