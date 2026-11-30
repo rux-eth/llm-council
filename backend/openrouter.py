@@ -156,6 +156,9 @@ KIND_TLS = "tls"
 KIND_TRUST_STORE = "trust_store_unavailable"
 KIND_HOST_NOT_ALLOWED = "host_not_allowed"
 KIND_MALFORMED_JSON = "malformed_json"
+# HTTP 200 whose body is only white space: OpenRouter keeps a slow request
+# alive with blank padding, and a body of nothing else means no answer came.
+KIND_BLANK_BODY = "blank_body"
 KIND_MALFORMED_RESPONSE = "malformed_response"
 KIND_MISSING_CHOICES = "missing_choices"
 KIND_ERROR_IN_BODY = "error_in_body"
@@ -581,6 +584,13 @@ def _body_error_failure(kind, where, error):
 
 
 def _malformed_json(response, secret):
+    if not response.body.strip():
+        return Failure(
+            KIND_BLANK_BODY,
+            "OpenRouter answered HTTP 200 but sent only blank keep-alive padding and no "
+            "answer, so the model's provider most likely failed. The call may still have "
+            "been billed.",
+        )
     return Failure(
         KIND_MALFORMED_JSON,
         "OpenRouter answered HTTP 200 with a body that is not valid JSON.",

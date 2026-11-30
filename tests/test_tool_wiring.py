@@ -92,9 +92,10 @@ class Wired(object):
             json.dump(dict({"models": list(MEMBERS)}, **(script or {})), handle)
         self.env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp,
                     "CLAUDE_PLUGIN_DATA": self.data, server_tests.LOG_ENV: self.protocol_log}
-        # The figures below were worked out at a pass limit of 2.
+        # The figures below were worked out at a pass limit of 2 and an
+        # 8,000-token cap.
         opts = {"council_models": ",".join(MEMBERS), "chairman_model": CHAIRMAN,
-                "checker_model": CHAIRMAN, "checker_max_passes": "2",
+                "checker_model": CHAIRMAN, "checker_max_passes": "2", "max_output_tokens": "8000",
                 "runs_dir": self.runs_dir, "ledger_path": self.ledger, "openrouter_api_key": key}
         opts.update(options or {})
         for name, value in opts.items():

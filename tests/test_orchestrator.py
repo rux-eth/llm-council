@@ -206,9 +206,13 @@ def make_env(tmp, overrides):
         PREFIX + "CHECKER_MODEL": CHAIRMAN,
         PREFIX + "RUNS_DIR": os.path.join(tmp, "runs"),
         PREFIX + "LEDGER_PATH": os.path.join(tmp, "ledger.jsonl"),
-        # The figures of these tests were worked out at a pass limit of 2; a
-        # test of the shipped default passes checker_max_passes=None.
+        # The figures of these tests were worked out at a pass limit of 2, a
+        # 120-second call limit, a 600-second run deadline and an 8,000-token
+        # cap; a test of a shipped default passes that setting as None.
         PREFIX + "CHECKER_MAX_PASSES": "2",
+        PREFIX + "REQUEST_TIMEOUT_SECONDS": "120",
+        PREFIX + "RUN_DEADLINE_SECONDS": "600",
+        PREFIX + "MAX_OUTPUT_TOKENS": "8000",
     }
     for key, value in overrides.items():
         if value is None:
@@ -1419,7 +1423,7 @@ class TestRunDeadlineSetting(unittest.TestCase):
         return config.load_config(env)
 
     def test_default_and_bounds(self):
-        self.assertEqual(self.load(None).run_deadline_seconds, 600)
+        self.assertEqual(self.load(None).run_deadline_seconds, 1200)
         self.assertEqual(self.load("0.5").run_deadline_seconds, 0.5)
         for text in ("0", "-5", "soon"):
             with self.subTest(text=text):
@@ -1435,11 +1439,11 @@ class TestRunDeadlineSetting(unittest.TestCase):
     def test_declared_everywhere(self):
         setting = config.SETTINGS_BY_KEY["run_deadline_seconds"]
         self.assertEqual((setting.kind, setting.default, setting.above, setting.maximum),
-                         (config.KIND_NUMBER, 600.0, 0, None))
+                         (config.KIND_NUMBER, 1200.0, 0, None))
         with open(MANIFEST_PATH, encoding="utf-8") as handle:
             manifest = json.load(handle)
         option = manifest["userConfig"]["run_deadline_seconds"]
-        self.assertEqual((option["type"], option["default"], option["min"]), ("number", 600, 0))
+        self.assertEqual((option["type"], option["default"], option["min"]), ("number", 1200, 0))
         env = manifest["mcpServers"]["council"]["env"]
         self.assertEqual(env["CLAUDE_PLUGIN_OPTION_RUN_DEADLINE_SECONDS"],
                          "${user_config.run_deadline_seconds}")

@@ -62,6 +62,13 @@ RUN_STATUSES = (STATUS_COMPLETE, STATUS_STOPPED, STATUS_CHAIRMAN_FAILED, STATUS_
 
 # OpenRouter's finish_reason for an answer cut off at the output cap.
 FINISH_REASON_LENGTH = "length"
+# A stage 1 answer cut off at the output cap has no bottom line, so it is
+# dropped rather than counted.
+CUT_OFF_REASON = (
+    "{model}'s stage 1 answer was cut off at the output cap (finish_reason \"length\") "
+    "before it finished, so it was dropped; a higher max_output_tokens setting leaves "
+    "room for it."
+)
 
 RUN_RECORD_KEYS = (
     "status", "stop_reason", "council_models", "chairman_model", "min_answers",
@@ -453,7 +460,8 @@ def stage1_collect_answers(rendering, council_models, caller, gaps=()):
     pairs = caller.batch(STAGE_ANSWERS, ROLE_MEMBER, [ChatCall(m, _user(prompt)) for m in council_models])
     answers, dropped = [], []
     for record, result in pairs:
-        if result.ok and isinstance(result.content, str) and result.content.strip():
+        complete = not record["truncated"]
+        if result.ok and isinstance(result.content, str) and result.content.strip() and complete:
             answers.append({
                 "model": record["model"],
                 "label": None,
@@ -462,10 +470,14 @@ def stage1_collect_answers(rendering, council_models, caller, gaps=()):
                 "call_index": record["index"],
             })
         else:
+            if result.ok and not complete:
+                reason = CUT_OFF_REASON.format(model=record["model"])
+            else:
+                reason = "%s gave no answer in stage 1: %s" % (record["model"], _failure_reason(result))
             dropped.append({
                 "stage": STAGE_ANSWERS,
                 "model": record["model"],
-                "reason": "%s gave no answer in stage 1: %s" % (record["model"], _failure_reason(result)),
+                "reason": reason,
                 "call_index": record["index"],
             })
     return answers, dropped

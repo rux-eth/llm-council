@@ -127,14 +127,14 @@
       "type": "number",
       "title": "Request timeout (seconds)",
       "description": "How long to wait for one model's reply before giving up on it. It must be greater than 0.",
-      "default": 120,
+      "default": 300,
       "min": 0
     },
     "max_output_tokens": {
       "type": "number",
       "title": "Output token cap",
       "description": "The most tokens one model call may produce, reasoning included. A whole number of at least 1.",
-      "default": 8000,
+      "default": 16000,
       "min": 1
     },
     "ledger_path": {
@@ -175,7 +175,7 @@
       "type": "number",
       "title": "Run deadline (seconds)",
       "description": "How long one council run may go on before it stops starting new model calls. A call already under way finishes or times out on its own. It must be greater than 0.",
-      "default": 600,
+      "default": 1200,
       "min": 0
     },
     "ticket_lifetime_seconds": {

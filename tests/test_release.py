@@ -235,6 +235,7 @@ REQUIRED_STATEMENTS = (
     ("## Using it", "asks you only what it could not settle, in one message per round"),
     ("## Using it", "Every gap is asked, small ones included"),
     ("## Using it", "the most pressing gap first"),
+    ("## Limits of a run", "A council answer cut off at the output cap (`max_output_tokens`) is dropped"),
     ("## The context checker and the confidence label",
      "Curly and straight quotes, dashes and spacing may differ; Markdown marks may not"),
     ("## Using it", "\"I don't know\" is a fine answer: that gap is not asked again"),
@@ -993,11 +994,16 @@ class TestCostFigures(unittest.TestCase):
         # adds a quarter token to all 14 calls, whose input prices sum to 14e-6
         # + 14e-6 + 2e-6 + 4 x 2e-6 + 2e-6 = 40e-6 a token, so the $2 limit is
         # reached about (2.00 - 0.992) / 40e-6 x 4 = 100,800 bytes above 2,000,
-        # near 102,800, which rounds down to 102,000.
+        # near 102,800, which rounds down to 102,000. The cap is now 16,000
+        # tokens: each of the 14 calls may write 8,000 more. Output prices a
+        # token: members 40e-6 + 10e-6 + 10e-6 + 6e-6 = 66e-6, each member
+        # answering and reviewing, 2 x 66e-6 = 132e-6; chairman, four checker
+        # passes and the second look on Gemini, 6 x 10e-6 = 60e-6; 192e-6 in
+        # all. 8,000 x 192e-6 = 1.536 more at the cap: 1.664 + 1.536 = 3.200.
         defaults = shipped_defaults()
         estimate = estimate_at(defaults, 2000)
         self.assertEqual((to_cents(estimate.total), to_cents(estimate.total_at_cap)),
-                         ("0.99", "1.66"))
+                         ("0.99", "3.20"))
         self.assertEqual(limit_reach(defaults), 102000)
 
     def test_answer_length_changed_without_the_readme_is_caught(self):
@@ -1307,10 +1313,10 @@ class TestPresetTable(unittest.TestCase):
                          [])
 
     def test_the_default_preset_estimates_by_hand(self):
-        # karpathy at 2,000 bytes is the shipped estimate: $0.99 and $1.66.
+        # karpathy at 2,000 bytes is the shipped estimate: $0.99 and $3.20.
         row = [cells for cells in table_rows(readme_sections(readme_text())[PRESETS_HEADING])
                if cells[0] == "`karpathy`"][0]
-        self.assertEqual(row[6:], ["$0.99", "$1.66"])
+        self.assertEqual(row[6:], ["$0.99", "$3.20"])
 
     def test_a_member_changed_in_the_readme_only_is_caught(self):
         planted = changed(readme_text(), "`x-ai/grok-4.3`", "`x-ai/grok-4.2`")

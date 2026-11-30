@@ -191,7 +191,7 @@ class TestEstimate(unittest.TestCase):
             answer_tokens=loaded.estimate_answer_tokens,
             reasoning_multiplier=loaded.estimate_reasoning_multiplier,
             bytes_per_token=loaded.estimate_bytes_per_token)
-        # 20000 / 4 = 5000 package tokens; output 1500 x 3 = 4500 (cap 8000).
+        # 20000 / 4 = 5000 package tokens; output 1500 x 3 = 4500 (cap 16000).
         # Input tokens: answers 4x5000 = 20000; reviews 4x(5000 + 3x1500) = 38000;
         # chairman 5000 + 4x1500 + 4x1500 = 17000; checker 4x5000 = 20000 at the
         # default of four passes; second look 5000 + 4x1500 = 11000. Sum 106000
@@ -200,8 +200,8 @@ class TestEstimate(unittest.TestCase):
         self.assertTrue(result.ok, result.message)
         self.assertEqual(result.paid_calls, 14)
         self.assertEqual(result.total, Decimal("0.232"))
-        # At the cap: 14 x 8000 = 112000 x 0.000002 = 0.224, plus 0.106 = 0.33.
-        self.assertEqual(result.total_at_cap, Decimal("0.33"))
+        # At the cap: 14 x 16000 = 224000 x 0.000002 = 0.448, plus 0.106 = 0.554.
+        self.assertEqual(result.total_at_cap, Decimal("0.554"))
 
     def test_expected_output_never_exceeds_the_cap(self):
         # 3000 x 3 = 9000 > 4000, so every call expects the 4000 cap.

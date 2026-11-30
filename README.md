@@ -68,8 +68,9 @@ A run goes like this. Claude builds the context package from the conversation an
 - Closing the session while `council_run` is working leaves the saved run unfinished, at the phase `council_running`.
 - In an interactive session, a council call that ran past about two minutes was seen to end Claude's turn with a sentence that the council is still working. The answer then arrived by itself in a later turn, and Claude sent no council call in the meantime. In a non-interactive `claude -p` session a long call was seen to complete in the same turn.
 - If Claude Code's idle window for tool calls is set shorter than the longest model call, it can give up on the call while the run goes on and spends.
-- A council run stops starting new model calls once it has gone on longer than the `run_deadline_seconds` setting, default 600 seconds; a call already under way finishes or times out on its own.
+- A council run stops starting new model calls once it has gone on longer than the `run_deadline_seconds` setting, default 1200 seconds; a call already under way finishes or times out on its own.
 - Each run answers one question in one go. A follow-up question is a new paid run.
+- A council answer cut off at the output cap (`max_output_tokens`) is dropped with its reason, like a model that gave no answer, and the call is still billed. A model that thinks at length needs room: the default cap is 16,000 tokens and each call may take up to `request_timeout_seconds`, default 300 seconds.
 - If OpenRouter refuses a call because the account's credit cannot cover it, the key's credit limit is used up or a budget set on OpenRouter is used up, the run stops at once: no further call is sent, calls already in flight finish, and the run cannot be checked or run again. Start a new run once the credit or the limit allows.
 - Pressing Esc while the council is running stops Claude from waiting for the result, but it does not necessarily stop the run. The plugin stops a run only before its next paid call: a call already in flight finishes, and if it is the last one, the whole run finishes, is charged and, with saving on, is saved. The answer then does not come back to the session by itself. Claude has been seen, on a small model, to say afterwards that the run did not happen and to give a wrong cost. To see what really happened, ask for the run's details, which `council_details` reads from the saved run for free, or look at the spend ledger. This has been seen once, in an interactive session on 2026-11-28 with a test stand-in for OpenRouter.
 
@@ -77,7 +78,7 @@ A run goes like this. Claude builds the context package from the conversation an
 
 At the default settings a run makes 11 to 14 paid calls on OpenRouter: four answers, four reviews, the chairman's answer, one to four checker passes and the checker's second look at the answers. With `checker_max_passes` at its highest value, 6, a run makes up to 16.
 
-At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.99, and at $1.66 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `karpathy`, and use the prices OpenRouter listed for its four models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
+At the shipped defaults, a run on a context package of 2,000 bytes is estimated at $0.99, and at $3.20 if every call used its full output cap. The estimate counts every checker pass the `checker_max_passes` setting allows, though most runs use fewer. These figures are for the default preset, `karpathy`, and use the prices OpenRouter listed for its four models on 2026-11-28; the other presets' figures are under Presets. The plugin computes the same estimate before each run from each model's listed prices in OpenRouter's public model list, and shows it to you. The estimate is a guess and the actual cost can be higher: it assumes a length for each answer and for its reasoning, and long answers and long lists of gaps add to what a call is billed.
 
 Two limits are checked before any paid call. The `per_run_limit_usd` setting, default $2.00, refuses a run whose estimate is above it. That default is the default preset's limit; when the setting is empty, each preset sets its own. The `monthly_limit_usd` setting, default $20, refuses a run that would take the calendar month's recorded spending, counted in UTC, above it. At the shipped defaults, the per-run limit refuses a run whose context package is larger than about 102,000 bytes. The limit checks at `council_check` and `council_run` count the checker passes already made twice, once in the month's spend and once in the run's estimate, so they refuse on the cautious side.
 
@@ -147,10 +148,10 @@ The `preset` setting names one of four lineups. A preset supplies the council mo
 
 | Preset | Council models, in call order | Chairman | Checker | Reasoning effort | Per-run limit | Estimate | At the cap |
 |---|---|---|---|---|---|---|---|
-| `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | $1.00 | $0.38 | $0.63 |
-| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.76 | $1.25 |
-| `max` | `~openai/gpt-astra-latest`, `~anthropic/claude-fable-latest`, `~google/gemini-pro-latest`, `~x-ai/grok-latest` | `~anthropic/claude-fable-latest` | `~google/gemini-pro-latest` | `high` | $3.00 | $1.51 | $2.50 |
-| `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | $2.00 | $0.99 | $1.66 |
+| `budget` | `~openai/gpt-luna-latest`, `~anthropic/claude-haiku-latest`, `google/gemini-3.5-flash-lite`, `x-ai/grok-4.3` | `~anthropic/claude-sonnet-latest` | `~google/gemini-pro-latest` | `low` | $1.00 | $0.38 | $1.21 |
+| `balanced` | `~openai/gpt-sol-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~anthropic/claude-opus-latest` | `~google/gemini-pro-latest` | `medium` | $2.00 | $0.76 | $2.39 |
+| `max` | `~openai/gpt-astra-latest`, `~anthropic/claude-fable-latest`, `~google/gemini-pro-latest`, `~x-ai/grok-latest` | `~anthropic/claude-fable-latest` | `~google/gemini-pro-latest` | `high` | $3.00 | $1.51 | $4.75 |
+| `karpathy` | `~openai/gpt-astra-latest`, `~google/gemini-pro-latest`, `~anthropic/claude-sonnet-latest`, `~x-ai/grok-latest` | `~google/gemini-pro-latest` | `~google/gemini-pro-latest` | not sent | $2.00 | $0.99 | $3.20 |
 
 - The `budget` and `max` lineups are best guesses, with no measurement behind them.
 - Alias ids, the ones that start with `~`, follow new releases, so the model behind an alias and its price can change without notice.
@@ -185,14 +186,14 @@ Every default is a judgment, not a measurement. The five settings marked "the pr
 | `save_runs` | `true` | true or false | Whether runs are saved. |
 | `runs_dir` | `~/.llm-council/runs` | an absolute path or one that starts with `~/` | The folder for saved runs. |
 | `min_answers` | `3` | 2 to the number of council models | The fewest council answers a run needs to continue. |
-| `request_timeout_seconds` | `120` | above 0 | How long to wait for one model's reply. |
-| `max_output_tokens` | `8000` | 1 or more | The most tokens one call may produce, reasoning included. |
+| `request_timeout_seconds` | `300` | above 0 | How long to wait for one model's reply. |
+| `max_output_tokens` | `16000` | 1 or more | The most tokens one call may produce, reasoning included. |
 | `ledger_path` | `~/.llm-council/ledger.jsonl` | an absolute path or one that starts with `~/` | The spend ledger file. |
 | `estimate_answer_tokens` | `1500` | 1 or more | The answer length the estimate assumes, in tokens. |
 | `estimate_reasoning_multiplier` | `3` | above 0 | How many times the answer length a call is billed for. |
 | `estimate_bytes_per_token` | `4` | above 0 | How many bytes of prompt the estimate counts as one token. |
 | `details_max_chars` | `40000` | 2000 or more | The longest reply `council_details` gives. |
-| `run_deadline_seconds` | `600` | above 0 | How long a run may go on before it starts no new calls. |
+| `run_deadline_seconds` | `1200` | above 0 | How long a run may go on before it starts no new calls. |
 | `ticket_lifetime_seconds` | `600` | 30 to 3600 | How long the approval of one tool call stays usable, in seconds. |
 | `run_lifetime_seconds` | `3600` | 60 to 86400 | How long an approved run or typed command stays usable, in seconds. |
 

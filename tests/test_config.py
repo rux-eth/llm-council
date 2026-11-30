@@ -57,14 +57,14 @@ EXPECTED_DEFAULTS = {
     "save_runs": True,
     "runs_dir": "/home/example/.llm-council/runs",
     "min_answers": 3,
-    "request_timeout_seconds": 120.0,
-    "max_output_tokens": 8000,
+    "request_timeout_seconds": 300.0,
+    "max_output_tokens": 16000,
     "ledger_path": "/home/example/.llm-council/ledger.jsonl",
     "estimate_answer_tokens": 1500,
     "estimate_reasoning_multiplier": 3.0,
     "estimate_bytes_per_token": 4.0,
     "details_max_chars": 40000,
-    "run_deadline_seconds": 600.0,
+    "run_deadline_seconds": 1200.0,
     "ticket_lifetime_seconds": 600,
     "run_lifetime_seconds": 3600,
 }
@@ -289,10 +289,10 @@ class TestDefaultsAndOverrides(unittest.TestCase):
             confidence_high_agreement="1", confidence_medium_agreement="0.75",
             confidence_ranking_consensus="0.6666", confidence_ranking_min_voters="2",
             monthly_limit_usd="20", save_runs="true", runs_dir="~/.llm-council/runs",
-            min_answers="3", request_timeout_seconds="120", max_output_tokens="8000",
+            min_answers="3", request_timeout_seconds="300", max_output_tokens="16000",
             ledger_path="~/.llm-council/ledger.jsonl", estimate_answer_tokens="1500",
             estimate_reasoning_multiplier="3", estimate_bytes_per_token="4",
-            details_max_chars="40000", run_deadline_seconds="600",
+            details_max_chars="40000", run_deadline_seconds="1200",
             ticket_lifetime_seconds="600", run_lifetime_seconds="3600",
         )
         for key, expected in EXPECTED_DEFAULTS.items():
@@ -549,15 +549,15 @@ class TestManifestAgreement(unittest.TestCase):
         self.assertEqual(options["runs_dir"]["default"], "~/.llm-council/runs")
         self.assertEqual(options["min_answers"]["default"], 3)
         self.assertEqual(options["min_answers"]["min"], 2)
-        self.assertEqual(options["request_timeout_seconds"]["default"], 120)
-        self.assertEqual(options["max_output_tokens"]["default"], 8000)
+        self.assertEqual(options["request_timeout_seconds"]["default"], 300)
+        self.assertEqual(options["max_output_tokens"]["default"], 16000)
         self.assertEqual(options["ledger_path"]["default"], "~/.llm-council/ledger.jsonl")
         self.assertEqual(options["estimate_answer_tokens"]["default"], 1500)
         self.assertEqual(options["estimate_reasoning_multiplier"]["default"], 3)
         self.assertEqual(options["estimate_bytes_per_token"]["default"], 4)
         self.assertEqual(options["details_max_chars"]["default"], 40000)
         self.assertEqual(options["details_max_chars"]["min"], 2000)
-        self.assertEqual(options["run_deadline_seconds"]["default"], 600)
+        self.assertEqual(options["run_deadline_seconds"]["default"], 1200)
         self.assertEqual(options["run_deadline_seconds"]["min"], 0)
         self.assertEqual(options["ticket_lifetime_seconds"]["default"], 600)
         self.assertEqual(options["run_lifetime_seconds"]["default"], 3600)

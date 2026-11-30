@@ -748,14 +748,25 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(call["cost"], 0.003)
         self.assertEqual(call["finish_reason"], "length")
 
-    def test_truncated_answer_is_kept_and_flagged(self):
-        fake = clean_fake()
-        fake._chat[M4][0] = ok(tag(M4), finish_reason="length")
-        record = run(fake, CLEAN_PERMS)
-        self.assertEqual(fake.count("chat"), 9)
-        flags = {a["model"]: a["truncated"] for a in record["answers"]}
-        self.assertEqual(flags, {M1: False, M2: False, M3: False, M4: True})
-        self.assertTrue(record["calls"][[c["model"] for c in record["calls"][:4]].index(M4)]["truncated"])
+    def test_an_answer_cut_off_at_the_cap_is_dropped_with_its_reason(self):
+        # A cut-off answer has no bottom line, so passing it on left the chairman
+        # counting three answers out of four.
+        fake = fake_or.FakeOpenRouter()
+        script(fake, {M1: ok(tag(M1)), M2: ok(tag(M2)), M3: ok(tag(M3)),
+                      M4: ok(tag(M4), finish_reason="length")},
+               {M1: ok(ranking("B", "C")), M2: ok(ranking("A", "C")), M3: ok(ranking("A", "B"))},
+               CHAIRMAN, ok(chairman_text()))
+        record = run(fake, identity_perms(3))
+        # 4 answers + 3 reviews + 1 chairman = 8 calls.
+        self.assertEqual(fake.count("chat"), 8)
+        self.assertEqual([a["model"] for a in record["answers"]], [M1, M2, M3])
+        self.assertEqual(record["dropped"], [{
+            "stage": 1, "model": M4, "call_index": 3,
+            "reason": ("%s's stage 1 answer was cut off at the output cap (finish_reason "
+                       "\"length\") before it finished, so it was dropped; a higher "
+                       "max_output_tokens setting leaves room for it." % M4)}])
+        call = record["calls"][[c["model"] for c in record["calls"][:4]].index(M4)]
+        self.assertTrue(call["truncated"])
 
     def test_below_min_answers_stops_after_stage_1(self):
         fake = fake_or.FakeOpenRouter()

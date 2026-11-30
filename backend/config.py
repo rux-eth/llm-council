@@ -141,9 +141,9 @@ SETTINGS = (
     Setting("runs_dir", KIND_PATH, default="~/.llm-council/runs"),
     # The upper bound is the number of council models, checked after decoding.
     Setting("min_answers", KIND_INTEGER, default=3, minimum=STRUCTURAL_MIN_ANSWERS),
-    Setting("request_timeout_seconds", KIND_NUMBER, default=120.0, above=0),
+    Setting("request_timeout_seconds", KIND_NUMBER, default=300.0, above=0),
     # Always a positive whole number: the cap cannot be switched off.
-    Setting("max_output_tokens", KIND_INTEGER, default=8000, minimum=1),
+    Setting("max_output_tokens", KIND_INTEGER, default=16000, minimum=1),
     # The spend ledger has its own path, so changing runs_dir keeps the month's count.
     Setting("ledger_path", KIND_PATH, default="~/.llm-council/ledger.jsonl"),
     # The cost estimate's assumptions: the visible length of one answer or
@@ -158,7 +158,7 @@ SETTINGS = (
     # How long one council run may go on, counted from the start of the call.
     # It is checked as each stage 1 or stage 2 call completes, never during
     # the chairman's call; a call already in flight ends by its own timeout.
-    Setting("run_deadline_seconds", KIND_NUMBER, default=600.0, above=0),
+    Setting("run_deadline_seconds", KIND_NUMBER, default=1200.0, above=0),
     # How long the permission gate's approval of one tool call stays usable.
     Setting("ticket_lifetime_seconds", KIND_INTEGER, default=600, minimum=30, maximum=3600),
     # How long one approved run, and a typed command's approval, stay usable.
