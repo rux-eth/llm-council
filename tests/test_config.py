@@ -608,12 +608,15 @@ class TestManifestAgreement(unittest.TestCase):
                     self.assertIn(phrase, text)
 
 
-# The whole numbers 1, 2 and 10 are not scanned for. They equal per-run limits
-# of the presets, but they also appear across backend/ as counts, indents, steps,
-# the smallest number of answers and the base of decimal numbers, and those
-# cannot be told apart from a limit. A limit written as a decimal (1.0, 2.00,
-# 10.0) is still caught, and so is the monthly limit written as 20.
-WHOLE_NUMBERS_NOT_SCANNED = {1, 2, 10}
+# The whole numbers 1 and 2 are not scanned for. They equal per-run limits of
+# the presets, but they also appear across backend/ as counts, indents, steps and
+# the smallest number of answers, and those cannot be told apart from a limit.
+# A limit written as a decimal (1.0, 2.00, 10.0) is still caught, and so are the
+# whole numbers 10 and 20.
+WHOLE_NUMBERS_NOT_SCANNED = {1, 2}
+# The one whole 10 in backend/ that is not a limit: the base of a decimal
+# number, by file and by the text of its line. Any other 10 is a finding.
+KNOWN_NUMBER_USES = {("storage.py", "_TOO_LARGE_INTEGER = 10 ** MAX_INTEGER_DIGITS"): 10}
 
 
 def vendor_prefixes(model_ids):
@@ -684,7 +687,7 @@ class TestNoHardcodedSettings(unittest.TestCase):
             'K = 10\n'
         )
         lines = sorted(line for line, _ in scan_for_hardcoding(planted, model_ids, dollars))
-        self.assertEqual(lines, [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(lines, [1, 2, 3, 4, 5, 6, 7, 8, 11])
 
     def test_scanner_catches_planted_literals(self):
         model_ids, dollars = self.defaults()
@@ -719,7 +722,21 @@ class TestNoHardcodedSettings(unittest.TestCase):
         for name in names:
             with self.subTest(path="backend/" + name):
                 with open(os.path.join(BACKEND_DIR, name), encoding="utf-8") as handle:
-                    self.assertEqual(scan_for_hardcoding(handle.read(), model_ids, dollars), [])
+                    source = handle.read()
+                source_lines = source.split("\n")
+                found = [(line, value) for line, value in
+                         scan_for_hardcoding(source, model_ids, dollars)
+                         if KNOWN_NUMBER_USES.get((name, source_lines[line - 1].strip())) != value]
+                self.assertEqual(found, [])
+
+    def test_each_known_number_use_is_still_there(self):
+        # An entry whose line has gone would excuse nothing and must be removed.
+        for (name, text), value in KNOWN_NUMBER_USES.items():
+            with self.subTest(path="backend/" + name):
+                with open(os.path.join(BACKEND_DIR, name), encoding="utf-8") as handle:
+                    lines = [line.strip() for line in handle.read().split("\n")]
+                self.assertEqual(lines.count(text), 1)
+                self.assertIn(str(value), text)
 
 
 class TestModuleShape(unittest.TestCase):

@@ -8,7 +8,7 @@ All notable changes to this plugin. The format follows [Keep a Changelog 1.1.0](
 
 - The `max` preset now uses the strongest model as chairman and as checker (`~anthropic/claude-fable-latest`) and the next strongest of four vendors as members: `~openai/gpt-astra-latest`, `google/gemini-4-neon`, `~anthropic/claude-opus-latest` and `meta/muse-wonder`. Its per-run limit is $10.00, up from $3.00, and its estimate for a short question is $2.23, up from $1.51.
 - The `balanced` preset, the default, now has `~google/gemini-flash-latest` and `meta/muse-wonder` as members in place of `~google/gemini-pro-latest` and `~x-ai/grok-latest`. Its estimate for a short question is $0.87, up from $0.76; its chairman, checker, reasoning effort and per-run limit are unchanged.
-- If you set `council_models`, `chairman_model`, `checker_model` or `per_run_limit_usd` yourself, your values still win and nothing changes for you.
+- A value you set yourself for `council_models`, `chairman_model`, `checker_model` or `per_run_limit_usd` still wins. A setting you left empty takes the preset's new value: under `max`, your own council models now run with the new checker and the new limit unless you set those too.
 - Under `balanced` and `max` the question and the context package now also go to Meta, and no longer to xAI. `budget` and `karpathy` are unchanged.
 
 ## [0.1.0] - 2026-11-29

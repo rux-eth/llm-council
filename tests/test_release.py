@@ -121,6 +121,18 @@ SHIPPED_ESTIMATE = re.compile(
 LIMIT_REACH = re.compile(
     r"At the shipped defaults, the per-run limit refuses a run whose context package "
     r"is larger than about ([0-9,]+) bytes\.")
+# The quick start repeats the shipped estimate; the cost section says how
+# many models the default preset prices and the date of those prices; the
+# presets section gives the same date. PRICE_DATE is the date of the list the
+# price fixture below was copied from.
+INTRO_ESTIMATE = re.compile(
+    r"the current default lineup is estimated at \$([0-9]+\.[0-9]{2}) for a short question")
+PRICED_MODELS = re.compile(
+    r"use the prices OpenRouter listed for its ([a-z]+) models on ([0-9]{4}-[0-9]{2}-[0-9]{2});")
+PRESETS_PRICE_DATE = re.compile(
+    r"at the prices OpenRouter listed on ([0-9]{4}-[0-9]{2}-[0-9]{2}),")
+PRICE_DATE = "2026-11-30"
+COUNT_WORDS = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
 MEASURED_FORM = "Measured on "
 KEY_LENGTH_SENTENCE = re.compile(r"key shorter than ([0-9]+) characters")
 CENT = decimal.Decimal("0.01")
@@ -545,6 +557,18 @@ def cost_problems(text, defaults):
         problems.append("the README gives the shipped estimate as $%s and $%s, but the defaults "
                         "give $%s and $%s" % (typical, at_cap, to_cents(estimate.total),
                                               to_cents(estimate.total_at_cap)))
+    intro = INTRO_ESTIMATE.findall(plain)
+    if intro != [to_cents(estimate.total)]:
+        problems.append("the README's quick start does not give the shipped estimate, $%s, "
+                        "exactly once" % to_cents(estimate.total))
+    lineup = set(defaults["council_models"]) | {defaults["chairman_model"],
+                                                defaults["checker_model"]}
+    priced = PRICED_MODELS.findall(plain)
+    if priced != [(COUNT_WORDS.get(len(lineup)), PRICE_DATE)]:
+        problems.append("the README does not say the default preset's prices are for its %s "
+                        "models on %s" % (COUNT_WORDS.get(len(lineup)), PRICE_DATE))
+    if PRESETS_PRICE_DATE.findall(plain) != [PRICE_DATE]:
+        problems.append("the README's presets section does not date its prices %s" % PRICE_DATE)
     reach = LIMIT_REACH.findall(plain)
     expected = limit_reach(defaults)
     if len(reach) != 1 or int(reach[0].replace(",", "")) != expected:
@@ -1017,6 +1041,33 @@ class TestCostFigures(unittest.TestCase):
         defaults = dict(shipped_defaults(), estimate_answer_tokens=1600)
         self.assertNotEqual(cost_problems(read_text(REPO_ROOT, README_FILE), defaults), [])
 
+    def test_the_default_lineup_has_six_models(self):
+        # Four members, the chairman and the checker, none of them twice.
+        defaults = shipped_defaults()
+        self.assertEqual(len(set(defaults["council_models"]) | {
+            defaults["chairman_model"], defaults["checker_model"]}), 6)
+
+    def test_each_stale_cost_statement_is_caught(self):
+        text = read_text(REPO_ROOT, README_FILE)
+        for old, new in (
+                ("is estimated at $0.87 for a short question",
+                 "is estimated at $0.86 for a short question"),
+                ("for its six models on", "for its five models on"),
+                ("for its six models on 2026-11-30;", "for its six models on 2026-11-28;"),
+                ("at the prices OpenRouter listed on 2026-11-30,",
+                 "at the prices OpenRouter listed on 2026-11-28,")):
+            with self.subTest(plant=new):
+                self.assertNotEqual(cost_problems(changed(text, old, new), shipped_defaults()),
+                                    [])
+
+    def test_the_two_price_fixtures_agree(self):
+        # The preset tests keep their own hand-written price list; a price
+        # changed in one file only would let two tests disagree in silence.
+        import test_presets
+        fixture = {entry["id"]: (entry["pricing"]["prompt"], entry["pricing"]["completion"])
+                   for entry in PRICE_FIXTURE}
+        self.assertEqual(fixture, test_presets.PRICES)
+
     def test_a_measured_line_is_not_read_as_the_estimate(self):
         text = read_text(REPO_ROOT, README_FILE) + (
             "\n" + MEASURED_FORM + "2026-12-01: one run cost $0.75 for 11 paid calls.\n")
@@ -1335,16 +1386,52 @@ def vendors_of(presets):
     return set(model_id.split("/", 1)[0].lstrip("~") for model_id in ids)
 
 
+def names_vendor(section, name):
+    """Whether the section has the name as a word of its own."""
+    return re.search(r"(?<![A-Za-z])%s(?![A-Za-z])" % re.escape(name), section) is not None
+
+
 def vendor_problems(text, presets):
     section = " ".join(readme_sections(text).get(SENT_TO_HEADING, "").split())
+    used = vendors_of(presets)
     problems = []
-    for vendor in sorted(vendors_of(presets)):
+    for vendor in sorted(used):
         name = VENDOR_NAMES.get(vendor)
         if name is None:
             problems.append("the presets use the vendor %r, which has no name here" % vendor)
-        elif name not in section:
+        elif not names_vendor(section, name):
             problems.append("the README's section %r does not name %s" % (SENT_TO_HEADING, name))
+    for vendor, name in sorted(VENDOR_NAMES.items()):
+        if vendor not in used and names_vendor(section, name):
+            problems.append("the README's section %r names %s, which no preset sends to"
+                            % (SENT_TO_HEADING, name))
     return problems
+
+
+# The presets section lists the ids that are not aliases, each with the reason.
+PINNED_ANCHOR = "- The ids without `~` name one model and stay on it"
+BACKTICKED_ID = re.compile(r"`([^`\s]+/[^`\s]+)`")
+
+
+def pinned_ids_of(presets):
+    ids = set()
+    for preset in presets:
+        ids.update(preset.council_models)
+        ids.update((preset.chairman_model, preset.checker_model))
+    return set(model_id for model_id in ids if not model_id.startswith("~"))
+
+
+def pinned_problems(text, presets):
+    lines = [line for line in readme_sections(text).get(PRESETS_HEADING, "").split("\n")
+             if line.startswith(PINNED_ANCHOR)]
+    if len(lines) != 1:
+        return ["the README's presets section has %d lines listing the ids that are not "
+                "aliases, not one" % len(lines)]
+    listed, wanted = set(BACKTICKED_ID.findall(lines[0])), pinned_ids_of(presets)
+    if listed != wanted:
+        return ["the README lists %s as the ids that are not aliases, but the presets have %s"
+                % (sorted(listed), sorted(wanted))]
+    return []
 
 
 class TestVendorsNamed(unittest.TestCase):
@@ -1369,6 +1456,49 @@ class TestVendorsNamed(unittest.TestCase):
         presets = tuple(dataclasses.replace(p, chairman_model="lab-q/new-model")
                         if p.name == "budget" else p for p in config.PRESETS)
         self.assertNotEqual(vendor_problems(readme_text(), presets), [])
+
+    def test_a_name_inside_another_word_does_not_count(self):
+        planted = changed(readme_text(), "Anthropic, Meta and xAI", "Anthropic and xAI (Metadata)")
+        self.assertNotEqual(vendor_problems(planted, config.PRESETS), [])
+
+    def test_a_vendor_no_preset_sends_to_is_caught(self):
+        # With Meta's model replaced everywhere, the README still names Meta.
+        import dataclasses
+        presets = tuple(dataclasses.replace(p, council_models=tuple(
+            "~openai/gpt-luna-latest" if m.startswith("meta/") else m for m in p.council_models))
+            for p in config.PRESETS)
+        self.assertNotIn("meta", vendors_of(presets))
+        self.assertNotEqual(vendor_problems(readme_text(), presets), [])
+
+
+class TestPinnedIdsListed(unittest.TestCase):
+    def test_the_repository_passes(self):
+        self.assertEqual(pinned_problems(readme_text(), config.PRESETS), [])
+
+    def test_the_pinned_ids_by_hand(self):
+        self.assertEqual(pinned_ids_of(config.PRESETS),
+                         {"google/gemini-4-neon", "meta/muse-wonder",
+                          "google/gemini-3.5-flash-lite", "x-ai/grok-4.3"})
+
+    def test_an_id_dropped_from_the_line_is_caught(self):
+        planted = changed(readme_text(), "and `meta/muse-wonder`, `google/gemini-3.5-flash-lite`",
+                          "and `google/gemini-3.5-flash-lite`")
+        self.assertNotEqual(pinned_problems(planted, config.PRESETS), [])
+
+    def test_an_alias_added_to_the_line_is_caught(self):
+        planted = changed(readme_text(), "`google/gemini-4-neon` because",
+                          "`google/gemini-4-neon` and `~google/gemini-flash-latest` because")
+        self.assertNotEqual(pinned_problems(planted, config.PRESETS), [])
+
+    def test_a_member_pinned_in_the_code_only_is_caught(self):
+        import dataclasses
+        presets = tuple(dataclasses.replace(p, chairman_model="lab-q/pinned-model")
+                        if p.name == "budget" else p for p in config.PRESETS)
+        self.assertNotEqual(pinned_problems(readme_text(), presets), [])
+
+    def test_the_line_removed_is_caught(self):
+        lines = [line for line in readme_text().split("\n") if not line.startswith(PINNED_ANCHOR)]
+        self.assertNotEqual(pinned_problems("\n".join(lines), config.PRESETS), [])
 
 
 class TestPresetTable(unittest.TestCase):
