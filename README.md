@@ -1,6 +1,58 @@
 # LLM Council
 
-LLM Council is a Claude Code plugin that puts one question to a council of language models through OpenRouter and gives you a short answer with a confidence level. It is for an answer that does not simply agree with you. Several models answer the question on their own, each reviews and ranks the others' answers without knowing which model wrote them, and a chairman model writes the final answer. Before the council runs, Claude builds a context package for the question, and a checker model reads it for missing facts. The confidence label is computed in code from the council's agreement, the reviews, the checker's result and the labels of the sources you supplied. The plugin runs inside Claude Code and has no web frontend.
+**One question, several frontier models, one answer that does not just agree with you.**
+
+LLM Council is a Claude Code plugin. Type `/llm-council:council <question>`: Claude packs the question with the context it needs, a checker model makes sure nothing important is missing, four models answer on their own and review each other's answers blind, and a chairman writes the final answer. You get a short answer, a confidence label computed in code, and what the run cost.
+
+It is a fork of Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-council), rebuilt as a Claude Code plugin. The models run through [OpenRouter](https://openrouter.ai). Python standard library only: there is nothing else to install.
+
+## Quick start
+
+1. Install, in a terminal:
+
+   ```
+   claude plugin marketplace add rux-eth/llm-council
+   claude plugin install llm-council@rux-eth
+   ```
+
+2. Store your OpenRouter key: in a Claude Code session, run `/plugin configure llm-council` and type the key into the form. A credit limit on the key, set at OpenRouter, caps what the plugin can ever spend.
+
+3. Ask, in a project folder:
+
+   ```
+   /llm-council:council should our internal tool use SQLite or PostgreSQL?
+   ```
+
+   Claude may first ask you what it could not find in your files. "I don't know" is a fine answer.
+
+Test runs on the default lineup have cost about $0.20 to $0.55 each. The plugin estimates every run before it spends and refuses one whose estimate is over your per-run limit; see "What a run costs".
+
+## What you get
+
+An example, from a test run on a made-up project: a small team choosing a database before moving a tool to a hosted server.
+
+> **Answer:** Use PostgreSQL, specifically your hosting provider's managed PostgreSQL service. All three models that answered agree.
+>
+> - **Why it decides:** the hosted app server's disk is replaced on every deploy, so a SQLite file there would be wiped unless someone set up a persistent volume, and nobody on the team does operations work.
+> - **When this would be wrong:** if the move is cancelled and the tool stays on the office machine, SQLite is the better choice.
+>
+> **Confidence:** medium. Not every configured council model answered.
+>
+> **Cost:** at least $0.35, plus $0.11 for the three checker passes.
+>
+> The council landed where your team already was: PostgreSQL, for the hosted deployment.
+
+The last line compares the answer with the position you stated, which no model ever sees. Each model's answer, the reviews and the rankings are there on request, at no cost.
+
+## How it works
+
+1. **Context.** Claude builds a neutral context package: one open question, the facts, and the sources, each labelled as your own material, an outside source, model-written or unknown. Text from a file is quoted word for word; a slanted phrase is cut out, not reworded. Your own position is kept apart and never sent to a model.
+2. **Context check.** A checker model lists every gap in the context, the most pressing first. Claude fills what it can from the conversation, your project's files and its memory, then asks you only the rest, and asks whether an old file is still valid when the answer depends on it. The council runs once no gap is left, or after `checker_max_passes` rounds.
+3. **Council.** Each model answers on its own, then reviews and ranks the others' answers without knowing who wrote them. A chairman model writes the final answer and states the strongest dissent.
+4. **Confidence.** The label, High, Medium, Low or Inconclusive, is computed in code from how many answers agree, the rankings, any standing objection, open gaps and what the answer rests on. The chairman may lower it by one step, never raise it.
+5. **Guard rails.** A run you type goes ahead. A run Claude starts on its own shows you a Yes or No prompt first, every time, enforced by a hook and a one-time ticket the tool server checks. Spending limits are checked before any paid call, and the key reaches only the plugin's own processes.
+
+One setting, `preset`, picks the lineup: `budget`, `balanced`, `max` or `karpathy`, the default. See "Presets". The sections below are the full reference.
 
 ## Requirements
 
