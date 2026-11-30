@@ -258,6 +258,13 @@ def _search_count(council_record):
     return total
 
 
+def _dropped_search_count(council_record):
+    """How many stage 1 calls ran without search after the tool was refused."""
+    return sum(1 for record in council_record.get("calls") or ()
+               if record.get("stage") == council.STAGE_ANSWERS
+               and record.get("web_search_dropped") is True)
+
+
 class GateReturnError(Exception):
     """A gate call returned something that is neither True nor a non-empty string."""
 
@@ -844,6 +851,7 @@ class Orchestrator(object):
         }
         if cfg.web_search:
             parts["web_searches"] = _search_count(record)
+            parts["web_search_dropped"] = _dropped_search_count(record)
         if call.saved_path is not None:
             parts["saved_path"] = call.saved_path
         if record["status"] == council.STATUS_COMPLETE:

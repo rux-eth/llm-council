@@ -722,7 +722,16 @@ def _web_searches_from(usage):
     return value
 
 
-def _source_from(annotation):
+def _cut_clean(text, limit, secret):
+    """The first `limit` characters of `text`, with the key and the key
+    identifier redacted before the cut, so no part of either can remain at
+    the edge."""
+    if secret:
+        text = text.replace(secret, REDACTION)
+    return scrub_key_identifier(text)[:limit]
+
+
+def _source_from(annotation, secret):
     """One kept source from one annotation, or None when it is not a
     url_citation with a web address."""
     if not isinstance(annotation, dict) or annotation.get(ANNOTATION_TYPE_FIELD) != URL_CITATION:
@@ -741,13 +750,14 @@ def _source_from(annotation):
     elif uncited is False:
         cited = True
     return {
-        SOURCE_URL: url[:SOURCE_URL_MAX_CHARS],
-        SOURCE_TITLE: title[:SOURCE_TITLE_MAX_CHARS] if isinstance(title, str) else None,
+        SOURCE_URL: _cut_clean(url, SOURCE_URL_MAX_CHARS, secret),
+        SOURCE_TITLE: (_cut_clean(title, SOURCE_TITLE_MAX_CHARS, secret)
+                       if isinstance(title, str) else None),
         SOURCE_CITED: cited,
     }
 
 
-def _web_sources_from(message, max_sources):
+def _web_sources_from(message, max_sources, secret):
     """At most `max_sources` sources from the message's annotations, in order."""
     annotations = message.get(ANNOTATIONS_FIELD) if isinstance(message, dict) else None
     if not isinstance(annotations, list):
@@ -756,7 +766,7 @@ def _web_sources_from(message, max_sources):
     for annotation in annotations:
         if len(kept) >= max_sources:
             break
-        source = _source_from(annotation)
+        source = _source_from(annotation, secret)
         if source is not None:
             kept.append(source)
     return tuple(kept)
@@ -795,7 +805,8 @@ def _chat_from_response(model, response, secret, web_search=None):
             reasoning_tokens=_reasoning_tokens_from(usage),
             web_search=searched,
             web_searches=_web_searches_from(usage) if searched else None,
-            web_sources=_web_sources_from(message, web_search.max_sources) if searched else (),
+            web_sources=(_web_sources_from(message, web_search.max_sources, secret)
+                         if searched else ()),
         )
 
     if response.status != HTTP_OK:
@@ -1140,8 +1151,9 @@ def chat_completion(
         reason = result.failure.message
         result = _request_once(model, messages, api_key, timeout, max_output_tokens, transport,
                                fields, reasoning_effort, None)
-        result = dataclasses.replace(result, web_search=True, web_search_dropped=True,
-                                     web_search_dropped_reason=reason)
+        # The refused request ran no search and this one carried no tool.
+        result = dataclasses.replace(result, web_search=True, web_searches=0,
+                                     web_search_dropped=True, web_search_dropped_reason=reason)
     return _scrub(result, api_key)
 
 

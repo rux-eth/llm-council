@@ -1069,8 +1069,9 @@ class TestCostFigures(unittest.TestCase):
         # characters and 1,300 tokens a step: each answer reads 4 x (500 +
         # 1300) + ceil(10000 / 4) x 6 = 22200 tokens instead of 500, 21700 x
         # 9.5e-6 = 0.20615 more, and the fee is 4 x 3 x 0.007 = 0.084; 1.1519.
-        # The prompt overheads (the answer's 667 bytes with the search
-        # paragraph, 22868 - 22200 = 668 tokens a member, x 9.5e-6 = 0.0063;
+        # The prompt overheads (the answer's prompt adds 667 bytes with the
+        # search paragraph, which makes each searched answer 22868 tokens,
+        # 668 more than 22200, x 9.5e-6 = 0.0063;
         # the other calls' about 0.0073) add about 0.0136: 1.17 to the cent.
         # At the cap of 16,000: 2 x 16000 x 47.5e-6 = 1.52, 16000 x 20e-6 =
         # 0.32, 5 x 16000 x 10e-6 = 0.8; 2.64 + 0.11925 + 0.20615 + 0.084 +

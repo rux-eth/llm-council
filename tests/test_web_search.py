@@ -51,6 +51,11 @@ TITLE_CHARS = 300
 SEARCH_RECORD_KEYS = {"web_search", "web_searches", "web_sources", "web_search_dropped",
                       "web_search_dropped_reason"}
 RESULT_LINE = "The council made {count} web searches."
+RESULT_LINE_ONE = "The council made 1 web search."
+DROPPED_LINE_ONE = ("OpenRouter refused the search tool for 1 member's call, which ran "
+                    "without search.")
+DROPPED_LINE_MANY = ("OpenRouter refused the search tool for {count} members' calls, which ran "
+                     "without search.")
 RESULT_LINE_UNKNOWN = ("The council could search the web; how many searches it made is not "
                        "known.")
 SEARCH_MODELS = ("lab-w/one", "lab-w/two", "lab-w/three", "lab-w/four")
@@ -387,6 +392,27 @@ class TestReply(unittest.TestCase):
         self.assertNotIn(KEY, json.dumps(result.as_dict()))
         self.assertIn(openrouter.REDACTION, result.web_sources[0]["url"])
 
+    def test_a_key_or_identifier_across_a_cut_leaves_no_part_behind(self):
+        # An address is cut at 1,000 characters and a title at 300. A key or a
+        # key identifier that starts before the cut and ends after it is
+        # redacted whole first, so no leading part of it is kept.
+        identifier = "/keys/" + "ab12" * 16
+        for name, limit, prefix in (("url", 1000, "https://r.example/"), ("title", 300, "")):
+            for secret, part in ((KEY, KEY[:12]), (identifier, "ab12ab12")):
+                for kept_chars in (1, 12, len(secret) // 2, len(secret) - 1):
+                    with self.subTest(field=name, secret=secret[:6], kept=kept_chars):
+                        pad = "x" * (limit - kept_chars - len(prefix))
+                        text = prefix + pad + secret + "tail"
+                        url = text if name == "url" else "https://r.example/page"
+                        title = text if name == "title" else "Title"
+                        result = self.reply(fo.searched_reply("Yes.", [
+                            fo.url_citation(url, title)], 1))
+                        kept = result.web_sources[0][name]
+                        self.assertLessEqual(len(kept), limit)
+                        self.assertTrue(kept.startswith(prefix + pad))
+                        self.assertNotIn(part, kept)
+                        self.assertNotIn(part, json.dumps(result.as_dict()))
+
 
 # -- The retry -----------------------------------------------------------------------
 
@@ -412,7 +438,8 @@ class TestRetry(unittest.TestCase):
                 self.assertEqual(result.web_search_dropped_reason,
                                  "OpenRouter returned HTTP %d (error code %d): Synthetic "
                                  "refusal of the tool." % (status, status))
-                self.assertIsNone(result.web_searches)
+                # The refused request ran no search and the second had no tool.
+                self.assertEqual(result.web_searches, 0)
                 self.assertEqual(list(result.web_sources), [])
 
     def test_a_refusal_without_an_error_object_is_retried_too(self):
@@ -634,7 +661,7 @@ class TestCouncil(unittest.TestCase):
         self.assertEqual(dropped["web_search_dropped_reason"],
                          "OpenRouter returned HTTP 422 (error code 422): Tools are not "
                          "supported.")
-        self.assertIsNone(dropped["web_searches"])
+        self.assertEqual(dropped["web_searches"], 0)
         self.assertIsNone(dropped["failure"])
 
 
@@ -912,13 +939,19 @@ class TestRun(unittest.TestCase):
         self.assertIn(RESULT_LINE_UNKNOWN, text.split("\n"))
         self.assertNotIn("The council made", text)
 
-    def test_a_dropped_search_makes_the_count_unknown(self):
+    def test_a_dropped_search_counts_no_searches_and_is_named(self):
         h = SearchHarness(self, responder=SearchResponder(refuse={SEARCH_MODELS[1]}),
                           web_search="on")
         run_id, outcome = h.full()
         self.assertEqual(outcome.status, orchestrator.OUTCOME_RESULT, outcome)
-        self.assertIsNone(outcome.parts["web_searches"])
+        # Three members made 2 searches each; the fourth ran without the tool.
+        self.assertEqual(outcome.parts["web_searches"], 6)
+        self.assertEqual(outcome.parts["web_search_dropped"], 1)
+        lines = SERVER.compose_outcome(outcome).split("\n")
+        self.assertIn(RESULT_LINE.format(count=6), lines)
+        self.assertIn(DROPPED_LINE_ONE, lines)
         calls = h.saved(run_id)["council"]["calls"]
+        self.assertEqual(sorted(c["web_searches"] for c in calls if c["stage"] == 1), [0, 2, 2, 2])
         dropped = [c for c in calls if c["stage"] == 1 and c["model"] == SEARCH_MODELS[1]][0]
         self.assertIs(dropped["web_search_dropped"], True)
         self.assertEqual(dropped["web_search_dropped_reason"],
@@ -1134,6 +1167,23 @@ class TestResultLine(unittest.TestCase):
                 self.assertIn(RESULT_LINE_UNKNOWN, text.split("\n"))
                 self.assertNotIn("The council made", text)
         self.assertNotIn("web search", self.compose({}))
+
+    def test_one_search_is_singular(self):
+        lines = self.compose({"web_searches": 1}).split("\n")
+        self.assertIn(RESULT_LINE_ONE, lines)
+        self.assertNotIn(RESULT_LINE.format(count=1), lines)
+
+    def test_the_dropped_line(self):
+        self.assertIn(DROPPED_LINE_ONE,
+                      self.compose({"web_searches": 4, "web_search_dropped": 1}).split("\n"))
+        self.assertIn(DROPPED_LINE_MANY.format(count=3),
+                      self.compose({"web_searches": 2, "web_search_dropped": 3}).split("\n"))
+        for none in (0, None, True, "2", -1, 1.5):
+            with self.subTest(value=none):
+                text = self.compose({"web_searches": 4, "web_search_dropped": none})
+                self.assertNotIn("refused the search tool", text)
+        # Without the count part there is no line about a refusal either.
+        self.assertNotIn("refused the search tool", self.compose({"web_search_dropped": 2}))
 
 
 def tearDownModule():

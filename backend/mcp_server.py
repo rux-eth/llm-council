@@ -151,6 +151,11 @@ LINE_DROPPED = "Models dropped from this run: {models}; each reason is quoted be
 LINE_STOP = "The reason the run stopped is quoted below."
 LINE_COST_SO_FAR = "Cost so far: {cost}"
 LINE_WEB_SEARCHES = "The council made {count} web searches."
+LINE_WEB_SEARCHES_ONE = "The council made 1 web search."
+LINE_WEB_SEARCH_DROPPED = ("OpenRouter refused the search tool for {count} members' calls, which "
+                           "ran without search.")
+LINE_WEB_SEARCH_DROPPED_ONE = ("OpenRouter refused the search tool for 1 member's call, which ran "
+                               "without search.")
 LINE_WEB_SEARCHES_UNKNOWN = ("The council could search the web; how many searches it made is "
                              "not known.")
 LINE_COST = "Cost: {cost}"
@@ -446,7 +451,16 @@ def compose_outcome(outcome):
     if "web_searches" in parts:
         count = parts["web_searches"]
         known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
-        head.append(LINE_WEB_SEARCHES.format(count=count) if known else LINE_WEB_SEARCHES_UNKNOWN)
+        if not known:
+            head.append(LINE_WEB_SEARCHES_UNKNOWN)
+        elif count == 1:
+            head.append(LINE_WEB_SEARCHES_ONE)
+        else:
+            head.append(LINE_WEB_SEARCHES.format(count=count))
+        dropped = parts.get("web_search_dropped")
+        if isinstance(dropped, int) and not isinstance(dropped, bool) and dropped > 0:
+            head.append(LINE_WEB_SEARCH_DROPPED_ONE if dropped == 1
+                        else LINE_WEB_SEARCH_DROPPED.format(count=dropped))
     if "cost" in parts:
         line = LINE_COST if "pass_number" not in parts else LINE_COST_SO_FAR
         head.append(line.format(cost=parts["cost"]))
