@@ -108,7 +108,7 @@ Relay in exactly this order and add nothing to it.
 2. "Confidence:" with its label, and the reason sentence directly after it, with nothing between them. The label and its sentence come from code; never change or argue with them.
 3. The cost.
 4. The stance note. The stance note never comes before the answer, the confidence line and the cost. With no stance record, write nothing about stance, not even that there is none. Where the answer differs from the user's position, say plainly where. When it lands on the user's position, one plain sentence that says so, without praise.
-5. When the result has them: the note that the answer is conditional; the sentence on web searches; the models dropped from the run, with the reason; a sentence that the run was not saved or that the spend ledger could not be written.
+5. When the result has them: the note that the answer is conditional; the sentences on web searches; the models dropped from the run, with the reason; a sentence that the run was not saved or that the spend ledger could not be written.
 6. When step 5 of the flow left them: the gaps that stayed open, the flagged phrases and the held-back sources that were not used.
 
 In a run with an answer, the "Saved run:" line of a result is for your own use and is not relayed. Say where the run was saved only when the user asks.

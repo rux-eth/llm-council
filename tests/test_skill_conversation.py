@@ -37,7 +37,7 @@ REQUIRED = (
     ("a web page's words are kept unchanged", "the page's words, unchanged, as `content`"),
     ("a web search is not a route to a model",
      "A web search for a fact is not a route to a model."),
-    ("the relay names the sentence on web searches", "the sentence on web searches"),
+    ("the relay names the sentences on web searches", "the sentences on web searches"),
     ("say what was found and where", "what you found and where"),
     ("say it even with nothing to ask", "with none, say what you found and where"),
     ("a held-back source is asked about with its date",

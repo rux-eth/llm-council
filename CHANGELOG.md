@@ -2,6 +2,21 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the plugin uses [semantic versioning](https://semver.org/) before 1.0: a minor version for a change you can see, a patch for a fix.
 
+## [0.3.0] - 2026-11-30
+
+### Added
+
+- Web search for the council members. Under the `balanced` and `max` presets each member may search the web while it writes its first answer, through OpenRouter's web search tool, and is told to give the address of each fact it takes from a search. The reviews, the chairman and the context checker do not search.
+- The run's result says how many searches the council made. Each answer's saved record keeps the search count and the address and title of every source, never the page text; `council_details` shows them under the answer.
+- Eight settings: `web_search` (`on`, `off`, or empty for the preset's), `web_search_engine` (`exa` by default, or `parallel`, `perplexity`), `web_search_max_uses` (3), `web_search_max_results` (5), `web_search_max_characters` (2000), `web_search_price_usd` (0.007), `web_search_step_overhead_tokens` (1300) and `web_search_max_sources` (15).
+- During the context check, Claude now also looks a fact anyone could look up on the web, and attaches what it finds as an outside source with the page's address and the page's own words.
+
+### Changed
+
+- The estimate counts every search the settings allow, with its fee and the text it brings back, so the per-run and monthly limits are checked on that figure before anything is spent. The estimate for a short question is now $1.17 under `balanced` (from $0.87) and $2.74 under `max` (from $2.23); the search fee itself is at most $0.084 a run. `budget` and `karpathy` have search off and are unchanged.
+- With search on, a member writes its own search queries from your question and the context, and each query goes through OpenRouter to a search company, Exa by default. Set `web_search` to `off` to keep the earlier behaviour.
+- If OpenRouter refuses a member's call because of the search tool, that call is sent once more without search, and the result says so.
+
 ## [0.2.0] - 2026-11-30
 
 ### Changed
@@ -29,5 +44,6 @@ The first public release.
 
 - Compared with the original LLM Council: no web frontend and no server. The plugin runs inside Claude Code, calls OpenRouter directly and uses the Python standard library only.
 
+[0.3.0]: https://github.com/rux-eth/llm-council/releases/tag/v0.3.0
 [0.2.0]: https://github.com/rux-eth/llm-council/releases/tag/v0.2.0
 [0.1.0]: https://github.com/rux-eth/llm-council/releases/tag/v0.1.0

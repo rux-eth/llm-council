@@ -1,6 +1,6 @@
 {
   "name": "llm-council",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Ask a council of language models through OpenRouter and get a short answer with a confidence level.",
   "author": {
     "name": "rux-eth"
