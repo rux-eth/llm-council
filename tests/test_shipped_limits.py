@@ -67,6 +67,21 @@ class TestBlankPadding(unittest.TestCase):
                 self.assertEqual(result.failure.kind, openrouter.KIND_BLANK_BODY)
                 self.assertEqual(result.failure.message, BLANK_PADDING_MESSAGE)
 
+    def test_padding_followed_by_an_answer_is_an_answer(self):
+        body = b"\n         \n\n" + json.dumps({"choices": [{"message": {"content": "Yes."},
+                                                       "finish_reason": "stop"}]}).encode()
+        result = self.call(body)
+        self.assertTrue(result.ok, result.failure)
+        self.assertEqual(result.content, "Yes.")
+
+    def test_a_blank_model_list_names_no_model_provider(self):
+        fake = fo.FakeOpenRouter().script_model_list(fo.raw_reply(200, b"  \n "))
+        result = openrouter.list_models(timeout=30, transport=fake)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure.kind, openrouter.KIND_BLANK_BODY)
+        self.assertEqual(result.failure.message,
+                         "OpenRouter answered HTTP 200 but sent an empty model list body.")
+
     def test_a_body_that_is_not_json_is_still_malformed(self):
         result = self.call(b'\n  {"choices": [ not json')
         self.assertEqual(result.failure.kind, openrouter.KIND_MALFORMED_JSON)

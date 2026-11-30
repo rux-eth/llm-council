@@ -583,7 +583,11 @@ def _body_error_failure(kind, where, error):
     )
 
 
-def _malformed_json(response, secret):
+def _malformed_json(response, secret, model_list=False):
+    if not response.body.strip() and model_list:
+        # The model list is free and has no model provider behind it.
+        return Failure(KIND_BLANK_BODY,
+                       "OpenRouter answered HTTP 200 but sent an empty model list body.")
     if not response.body.strip():
         return Failure(
             KIND_BLANK_BODY,
@@ -707,7 +711,7 @@ def _models_from_response(response):
     if not parsed_ok:
         if data is _TOO_DEEP:
             return failed(_malformed("The model list is JSON nested too deeply to read."))
-        return failed(_malformed_json(response, None))
+        return failed(_malformed_json(response, None, model_list=True))
     if not isinstance(data, dict):
         return failed(_malformed("The model list is JSON but not an object."))
     if data.get("error") is not None:

@@ -1083,11 +1083,12 @@ class TestVersions(ScratchCase):
         self.assertEqual(version_problems(root), [])
 
     def test_release_without_a_changelog_is_caught(self):
-        self.assert_plant_fails(version_problems, lambda r: self.set_version(r, "0.1.0"))
+        # The repository is at 0.1.0 with its changelog; removing it is caught.
+        self.assert_plant_fails(version_problems,
+                                lambda r: os.remove(path_of(r, CHANGELOG_FILE)))
 
     def test_changelog_ahead_of_the_manifest_is_caught(self):
-        self.assert_plant_fails(version_problems, lambda r: write_text(
-            r, CHANGELOG_FILE, self.CHANGELOG))
+        self.assert_plant_fails(version_problems, lambda r: self.set_version(r, "0.0.6"))
 
     def test_unreleased_section_is_caught(self):
         def plant(root):
@@ -1194,6 +1195,10 @@ def changed(text, old, new):
 
 
 class TestReadmeFigures(unittest.TestCase):
+    def test_the_limits_bullet_states_the_manifests_cap(self):
+        cap = read_json(REPO_ROOT, MANIFEST_FILE)["userConfig"]["max_output_tokens"]["default"]
+        self.assertIn("the default cap is {:,} tokens".format(cap), readme_text())
+
     def test_the_allowed_column_follows_the_code(self):
         self.assertEqual(allowed_column_problems(readme_text()), [])
 

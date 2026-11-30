@@ -8,8 +8,9 @@ arguments. This module reads no settings and imports neither
 
 A run (`run_council`):
 1. Stage 1: every council model answers the context package's rendering
-   independently. A model whose call fails, or returns no text, is dropped
-   with its reason. Below `min_answers` the run stops here.
+   independently. A model whose call fails, returns no text, or whose answer
+   was cut off at the output cap, is dropped with its reason. Below
+   `min_answers` the run stops here.
 2. Labels: one set of letters per run, assigned by one shuffle from the
    injected generator; one saved mapping (letter -> model id).
 3. Stage 2: every model that answered reviews and ranks the other answers
