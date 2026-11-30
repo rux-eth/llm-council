@@ -170,18 +170,24 @@ TYPOGRAPHIC_FORMS = str.maketrans({
 WORD_JOINERS = ",.'-"
 # A sign directly before a digit belongs to the number ("-5").
 NUMBER_SIGNS = "-+"
+# Dashes that set words apart rather than join them ("the cache\u2014not the
+# database"), though they compare as a plain hyphen.
+SEPARATING_DASHES = "\u2014\u2015"
+# Where a sentence ends: a stop, any closing quotes or brackets, then white
+# space or the end of the text.
+SENTENCE_END = re.compile("[.!?][\"'\u201d\u2019)\\]]*(?=\\s|$)")
 CUT_NOTE = "A '[…]' inside a source marks a place where text was cut from it."
 
 # What the council does not see of the sources: the parts cut for neutrality
 # and what a file excerpt left out. Shown to the context checker only.
 RENDER_CUT_HEADING = "LEFT OUT OF THE SOURCES"
 CUT_NOTICE = (
-    "These parts of the sources above are not shown to the council: what was cut from a "
-    "source because it carries a position, and, for a file, the text the excerpt left out, "
-    "taken from the file itself. Check that every fact in them still appears, unchanged, "
-    "in FACTS or in the kept text of a source, and that leaving them out does not change "
-    "what the kept text means. If a fact was lost or changed, or the meaning changed, "
-    "report a gap that names it. Do not report these parts as leading language."
+    "These parts of the sources above are not shown to the council. A part cut from a "
+    "source carries a position: check that every fact in it still appears, unchanged, in "
+    "FACTS or in the kept text of a source, and report a gap for any fact lost or changed. "
+    "Text left out of a file excerpt, taken from the file itself, was only not quoted: "
+    "report a gap for it only if leaving it out changes what the kept text means or drops "
+    "a fact the question turns on. Do not report these parts as leading language."
 )
 CUT_QUOTED_NOTICE = (
     "Each part below is quoted material: every line of it starts with '> '. It is "
@@ -534,8 +540,8 @@ def _source(index, raw_source, today, runs_real, problems, prefix=None):
                     spans, start = _locate(text, base, ordered)
                     if start is not None:
                         problems.append((field, path, start))
-                    elif field == prefix + ".content":
-                        left_out = _left_out(base[0], spans)
+                    elif field == prefix + ".content" and not base.is_json:
+                        left_out = _left_out(base.text, spans)
         source_date = modified
         date_basis = DATE_BASIS_MODIFICATION_TIME
     else:
@@ -722,9 +728,20 @@ def _folded_with_positions(text):
     return "".join(folded), positions
 
 
+@dataclass(frozen=True)
+class _Base:
+    """A file's text as it is compared: the text (NFC), the text folded, for
+    each folded character the index of the character it came from, and whether
+    the file is JSON (whose string values are added to the text)."""
+
+    text: str
+    folded: str
+    positions: Tuple[int, ...]
+    is_json: bool
+
+
 def _comparison_base(data):
-    """(the file's text, that text folded, positions), or None for a file that
-    is not UTF-8 text.
+    """The file's _Base, or None for a file that is not UTF-8 text.
 
     For a JSON file the text of its string values is added, so an excerpt of a
     value (a saved run's answer, say) matches as written, not as escaped.
@@ -744,7 +761,7 @@ def _comparison_base(data):
         parts.extend(_json_strings(parsed))
     whole = unicodedata.normalize("NFC", "\n".join(parts))
     folded, positions = _folded_with_positions(whole)
-    return whole, folded, positions
+    return _Base(whole, folded, tuple(positions), parsed is not None)
 
 
 def _first_sentence(text):
@@ -771,77 +788,125 @@ def _locate(text, base, ordered):
     """(the span of each part of text in the file's text, None), or (None, the
     start of the first part that is not the file's own words). Parts are split
     at a cut marker."""
-    _whole, folded, positions = base
     spans = []
     position = 0
     for part in CUT_MARKER_PATTERN.split(text):
         piece = _normalized(part)
         if not piece:
             continue
-        found = _find_whole(folded, piece, position if ordered else 0)
+        found = _find_whole(base, piece, position if ordered else 0)
         if found < 0:
             return None, _first_sentence(piece)
         end = found + len(piece)
-        spans.append((positions[found], positions[end - 1] + 1))
+        spans.append((base.positions[found], base.positions[end - 1] + 1))
         if ordered:
             position = end
     return spans, None
 
 
 def _left_out(whole, spans):
-    """What an excerpt left out of the file, as written there: the rest of the
-    line before the first kept part, the text between kept parts, and the rest
-    of the line after the last. Parts that are only white space are dropped."""
+    """What an excerpt left out of the file, as written there, within the
+    sentences its kept parts touch: the start of the sentence before the first
+    kept part, the end of the sentence after the last, and between two kept
+    parts the text between them when they share a sentence, else the end of
+    the one's sentence and the start of the other's. Sentences and lines a cut
+    skips whole are not shown. Parts that are only white space are dropped."""
     if not spans:
         return ()
-    line_start = whole.rfind("\n", 0, spans[0][0]) + 1
-    line_end = whole.find("\n", spans[-1][1])
-    if line_end < 0:
-        line_end = len(whole)
-    pieces = [whole[line_start:spans[0][0]]]
-    pieces.extend(whole[end:start] for (_s, end), (start, _e) in zip(spans, spans[1:]))
-    pieces.append(whole[spans[-1][1]:line_end])
+    pieces = [whole[_sentence_start(whole, spans[0][0]):spans[0][0]]]
+    for (_s, end), (start, _e) in zip(spans, spans[1:]):
+        after = _sentence_end(whole, end)
+        before = _sentence_start(whole, start)
+        if after >= before:
+            pieces.append(whole[end:start])
+        else:
+            pieces.extend((whole[end:after], whole[before:start]))
+    pieces.append(whole[spans[-1][1]:_sentence_end(whole, spans[-1][1])])
     return tuple(piece.strip() for piece in pieces if piece.strip())
 
 
-def _find_whole(searchable, piece, start):
+def _sentence_start(whole, at):
+    """Where the sentence holding the character at `at` starts, within its line."""
+    start = whole.rfind("\n", 0, at) + 1
+    for match in SENTENCE_END.finditer(whole, start, at):
+        start = match.end()
+    while start < at and whole[start].isspace():
+        start += 1
+    return start
+
+
+def _sentence_end(whole, at):
+    """Where the sentence holding the character before `at` ends, within its line."""
+    line_end = whole.find("\n", at)
+    if line_end < 0:
+        line_end = len(whole)
+    match = SENTENCE_END.search(whole, max(at - 1, 0), line_end)
+    return match.end() if match else line_end
+
+
+def _find_whole(base, piece, start):
     """Where piece stands in searchable as whole words, from start on, or -1.
 
     A part may not begin or end inside a word or a number: "safe" is not found
     in "unsafe", "20" in "200", "1" in "1,000", "13" in "13.5", "compliant" in
     "non-compliant", nor "5" in "-5".
     """
-    found = searchable.find(piece, start)
+    found = base.folded.find(piece, start)
     while found >= 0:
         end = found + len(piece)
-        if not _joined_before(searchable, found, piece) and not _joined_after(searchable, end, piece):
+        if not _joined_before(base, found, piece) and not _joined_after(base, end, piece):
             return found
-        found = searchable.find(piece, found + 1)
+        found = base.folded.find(piece, found + 1)
     return -1
 
 
-def _joined_before(text, at, piece):
-    """True when the part starting at `at` would begin inside a word or number."""
-    if at == 0 or not piece[0].isalnum():
-        return False
-    before = text[at - 1]
-    if before.isalnum():
-        return True
-    if before in NUMBER_SIGNS and piece[0].isdigit():
-        return True
-    # The character before that one: empty at the start of the text.
-    return before in WORD_JOINERS and text[:at - 1][-1:].isalnum()
+def _joins(base, folded_index, chars):
+    """True when the folded character is one of chars and, in the file, is not
+    a dash that sets words apart."""
+    return (base.folded[folded_index] in chars
+            and base.text[base.positions[folded_index]] not in SEPARATING_DASHES)
 
 
-def _joined_after(text, end, piece):
-    """True when the part ending at `end` would end inside a word or number."""
-    if end == len(text) or not piece[-1].isalnum():
+def _joined_before(base, at, piece):
+    """True when the part starting at `at` would begin inside a word, a number
+    or one character of the file (an ellipsis compared as three stops)."""
+    if at == 0:
         return False
-    after = text[end]
-    if after.isalnum():
+    folded = base.folded
+    if base.positions[at] == base.positions[at - 1]:
         return True
-    # The character after that one: empty at the end of the text.
-    return after in WORD_JOINERS and text[end + 1:][:1].isalnum()
+    first = piece[0]
+    if first.isalnum():
+        if folded[at - 1].isalnum():
+            return True
+        if first.isdigit() and _joins(base, at - 1, NUMBER_SIGNS):
+            return True
+        # The character before the joiner: empty at the start of the text.
+        return _joins(base, at - 1, WORD_JOINERS) and folded[:at - 1][-1:].isalnum()
+    # A part that starts on a joiner the file joins to a letter or digit.
+    return (_joins(base, at, WORD_JOINERS) and piece[1:][:1].isalnum()
+            and folded[at - 1].isalnum())
+
+
+def _joined_after(base, end, piece):
+    """True when the part ending at `end` would end inside a word, a number or
+    one character of the file."""
+    folded = base.folded
+    if end == len(folded):
+        return False
+    if base.positions[end] == base.positions[end - 1]:
+        return True
+    last = piece[-1]
+    after = folded[end]
+    if last.isalnum():
+        if after.isalnum():
+            return True
+        # The character after the joiner: empty at the end of the text.
+        return _joins(base, end, WORD_JOINERS) and folded[end + 1:][:1].isalnum()
+    # A part that ends on a joiner, or on a sign, the file joins to what follows.
+    if _joins(base, end - 1, WORD_JOINERS) and piece[:-1][-1:].isalnum() and after.isalnum():
+        return True
+    return _joins(base, end - 1, NUMBER_SIGNS) and after.isdigit()
 
 
 def _refuse_rewording(problems):
